@@ -1,0 +1,413 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Minus, Plus, Search, ShoppingBag, X } from "lucide-react";
+import type { User } from "@supabase/supabase-js";
+import { categories, type CartLine, type Category, type Order, type OrderStatus, type PaymentMethod, type Product } from "./types";
+import { formatZmw, supabase, whatsappNumber } from "./lib/supabase";
+
+type CartContextValue = {
+  lines: CartLine[];
+  add: (product: Product, size: string, quantity: number) => void;
+  setQuantity: (productId: string, size: string, quantity: number) => void;
+  setSize: (productId: string, oldSize: string, newSize: string) => void;
+  remove: (productId: string, size: string) => void;
+  count: number;
+  subtotal: number;
+  openCart: () => void;
+};
+const CartContext = createContext<CartContextValue | null>(null);
+const useCart = () => {
+  const value = useContext(CartContext);
+  if (!value) throw new Error("Cart context is missing");
+  return value;
+};
+const cartStorageKey = "icarus-supply-cart";
+
+function useStoredCart() {
+  const [lines, setLines] = useState<CartLine[]>(() => {
+    try {
+      const saved = localStorage.getItem(cartStorageKey);
+      return saved ? JSON.parse(saved) as CartLine[] : [];
+    } catch (error) {
+      console.error("Could not restore saved cart:", error);
+      return [];
+    }
+  });
+  useEffect(() => {
+    localStorage.setItem(cartStorageKey, JSON.stringify(lines));
+  }, [lines]);
+  useEffect(() => {
+    const clearCart = () => setLines([]);
+    window.addEventListener("icarus-cart-ordered", clearCart);
+    return () => window.removeEventListener("icarus-cart-ordered", clearCart);
+  }, []);
+  const add = useCallback((product: Product, size: string, quantity: number) => {
+    setLines((current) => {
+      const match = current.find((line) => line.product.id === product.id && line.size === size);
+      return match
+        ? current.map((line) => line === match ? { ...line, quantity: line.quantity + quantity } : line)
+        : [...current, { product, size, quantity }];
+    });
+  }, []);
+  const setQuantity = useCallback((productId: string, size: string, quantity: number) => {
+    setLines((current) => current.map((line) => line.product.id === productId && line.size === size ? { ...line, quantity: Math.max(1, quantity) } : line));
+  }, []);
+  const setSize = useCallback((productId: string, oldSize: string, newSize: string) => {
+    setLines((current) => {
+      const source = current.find((line) => line.product.id === productId && line.size === oldSize);
+      if (!source || oldSize === newSize) return current;
+      const duplicate = current.find((line) => line !== source && line.product.id === productId && line.size === newSize);
+      return current.flatMap((line) => {
+        if (line === source) return duplicate ? [] : [{ ...line, size: newSize }];
+        if (line === duplicate) return [{ ...line, quantity: line.quantity + source.quantity }];
+        return [line];
+      });
+    });
+  }, []);
+  const remove = useCallback((productId: string, size: string) => {
+    setLines((current) => current.filter((line) => !(line.product.id === productId && line.size === size)));
+  }, []);
+  return { lines, add, setQuantity, setSize, remove };
+}
+
+function App() {
+  const cart = useStoredCart();
+  const [cartOpen, setCartOpen] = useState(false);
+  const count = cart.lines.reduce((sum, line) => sum + line.quantity, 0);
+  const subtotal = cart.lines.reduce((sum, line) => sum + line.product.price_zmw * line.quantity, 0);
+  const context = useMemo(() => ({ ...cart, count, subtotal, openCart: () => setCartOpen(true) }), [cart, count, subtotal]);
+  return (
+    <CartContext.Provider value={context}>
+      <div className="app-shell">
+        <Header />
+        <main><Routes>
+          <Route path="/" element={<ShopPage />} />
+          <Route path="/product/:id" element={<ProductPage />} />
+          <Route path="/contact" element={<ContactPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes></main>
+        <Footer />
+        <CartDrawer open={cartOpen} onClose={() => setCartOpen(false)} />
+      </div>
+    </CartContext.Provider>
+  );
+}
+
+function Header() {
+  const { count, openCart } = useCart();
+  return <header className="site-header">
+    <Link to="/" className="wordmark" aria-label="Icarus Supply home">ICARUS<span>SUPPLY ZM</span></Link>
+    <nav className="desktop-nav" aria-label="Main navigation"><NavLink to="/">Shop</NavLink><NavLink to="/contact">Contact</NavLink></nav>
+    <div className="header-actions">
+      <Link to="/contact" className="header-contact">Need help?</Link>
+      <button className="icon-button bag-button" onClick={openCart} aria-label={`Open cart, ${count} items`}><ShoppingBag size={19} /><span>Bag</span>{count > 0 && <b>{count}</b>}</button>
+    </div>
+  </header>;
+}
+
+function ShopPage() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [category, setCategory] = useState<Category | "All">("All");
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      if (!supabase) { setLoading(false); return; }
+      const { data, error: queryError } = await supabase.from("products").select("*").order("created_at", { ascending: false });
+      if (!active) return;
+      if (queryError) setError(queryError.message);
+      else setProducts((data ?? []) as Product[]);
+      setLoading(false);
+    }
+    void load();
+    return () => { active = false; };
+  }, []);
+  const visible = products.filter((product) =>
+    (category === "All" || product.category === category) &&
+    `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(search.toLowerCase().trim()),
+  );
+  return <div className="page-container">
+    <section className="hero">
+      <div className="hero-copy"><p className="eyebrow">MADE FOR YOUR EVERYDAY</p><h1>Find your<br />own altitude.</h1><p className="hero-subtitle">A considered collection for wherever life takes you.</p><a className="button button-dark" href="#shop">Explore the collection <ArrowRight size={16} /></a></div>
+      <div className="hero-art" role="img" aria-label="Minimal editorial image for Icarus Supply"><div className="hero-orbit" /><div className="hero-sun" /><span>ICARUS<br />SUPPLY</span></div>
+      <div className="hero-index">01 / EVERYDAY UNIFORM</div>
+    </section>
+    <section className="trust-strip" aria-label="Store benefits"><div><span className="trust-icon">01</span><strong>Lusaka Delivery</strong><small>Reliable delivery across Lusaka</small></div><div><span className="trust-icon">02</span><strong>WhatsApp Support</strong><small>Real people, ready to help</small></div><div><span className="trust-icon">03</span><strong>Size Exchange</strong><small>Easy exchanges on unworn items</small></div></section>
+    <section className="shop-section" id="shop">
+      <div className="section-heading"><div><p className="eyebrow">THE ICARUS EDIT</p><h2>Shop the collection</h2></div><label className="search-box"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search pieces" aria-label="Search products" /></label></div>
+      <div className="filter-row" role="tablist" aria-label="Product categories">{(["All", ...categories] as const).map((item) => <button key={item} role="tab" aria-selected={category === item} className={category === item ? "filter active" : "filter"} onClick={() => setCategory(item)}>{item}</button>)}</div>
+      {!supabase && <SetupNotice />}
+      {error && <p className="notice error-notice">Could not load products: {error}</p>}
+      {loading ? <div className="empty-state">Loading the collection…</div> : visible.length > 0 ? <div className="product-grid">{visible.map((product) => <ProductCard key={product.id} product={product} />)}</div> : <div className="empty-state"><span className="empty-mark">—</span><h3>{products.length ? "No pieces found" : "The next drop is on its way"}</h3><p>{products.length ? "Try another search or category." : "Check back soon for the latest from Icarus Supply."}</p></div>}
+    </section>
+    <section className="newsletter-band"><p className="eyebrow">KEEP YOUR EYES UP</p><h2>Good things are<br />on the horizon.</h2><Link to="/contact" className="text-link">Talk to our team <ArrowRight size={15} /></Link></section>
+  </div>;
+}
+
+function ProductCard({ product }: { product: Product }) {
+  const isSale = product.original_price_zmw !== null && product.original_price_zmw > product.price_zmw;
+  return <Link to={`/product/${product.id}`} className="product-card">
+    <div className="product-image-wrap">{product.image_urls[0] ? <img src={product.image_urls[0]} alt={product.name} loading="lazy" /> : <div className="image-placeholder"><span>IS / ZM</span></div>}
+      <div className="badges">{!product.in_stock ? <span className="badge sold-badge">Sold Out</span> : <>{product.is_new && <span className="badge">New</span>}{isSale && <span className="badge">Sale</span>}</>}</div><span className="quick-arrow"><ArrowRight size={16} /></span>
+    </div>
+    <div className="product-meta"><div><h3>{product.name}</h3><p>{product.color} · {product.category}</p></div><div className="price">{formatZmw(product.price_zmw)}{isSale && <del>{formatZmw(product.original_price_zmw!)}</del>}</div></div>
+  </Link>;
+}
+
+function ProductPage() {
+  const { id } = useParams();
+  const { add, openCart } = useCart();
+  const [product, setProduct] = useState<Product | null>(null);
+  const [imageIndex, setImageIndex] = useState(0);
+  const [size, setSize] = useState("");
+  const [quantity, setQuantity] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      if (!supabase || !id) { setLoading(false); return; }
+      const { data, error: queryError } = await supabase.from("products").select("*").eq("id", id).maybeSingle();
+      if (!active) return;
+      if (queryError) setError(queryError.message);
+      else if (data) { const result = data as Product; setProduct(result); setSize(result.sizes[0] ?? "One size"); }
+      setLoading(false);
+    }
+    void load();
+    return () => { active = false; };
+  }, [id]);
+  if (loading) return <div className="page-container inner-page"><p className="empty-state">Loading piece…</p></div>;
+  if (!product) return <div className="page-container inner-page"><Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link><div className="empty-state"><h2>Piece not found</h2><p>{error || "This product may have moved."}</p></div></div>;
+  const sale = product.original_price_zmw !== null && product.original_price_zmw > product.price_zmw;
+  return <div className="page-container inner-page">
+    <Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link>
+    <div className="product-detail">
+      <div className="gallery"><div className="gallery-main">{product.image_urls[imageIndex] ? <img src={product.image_urls[imageIndex]} alt={product.name} /> : <div className="image-placeholder"><span>IS / ZM</span></div>}<div className="gallery-counter">{String(imageIndex + 1).padStart(2, "0")} / {String(Math.max(product.image_urls.length, 1)).padStart(2, "0")}</div></div>
+        {product.image_urls.length > 1 && <div className="thumb-row">{product.image_urls.map((url, index) => <button key={url} className={index === imageIndex ? "thumb selected" : "thumb"} onClick={() => setImageIndex(index)} aria-label={`Show product image ${index + 1}`}><img src={url} alt="" /></button>)}</div>}
+      </div>
+      <div className="detail-copy">{product.is_new && <span className="badge detail-badge">New</span>}<p className="eyebrow">{product.category} / ICARUS SUPPLY</p><h1>{product.name}</h1><div className="detail-price">{formatZmw(product.price_zmw)}{sale && <del>{formatZmw(product.original_price_zmw!)}</del>}</div>
+        <p className="detail-color"><span className="color-dot" />{product.color}</p><p className="detail-description">{product.description || "Designed for everyday wear, made to move with you."}</p>
+        <div className="control-label"><span>Choose your size</span><span className="muted">Size exchange available</span></div>
+        <div className="size-options">{product.sizes.map((option) => <button key={option} className={size === option ? "size-option selected" : "size-option"} onClick={() => setSize(option)}>{option}</button>)}</div>
+        <div className="control-label quantity-label">Quantity</div><div className="quantity-control"><button aria-label="Decrease quantity" onClick={() => setQuantity(Math.max(1, quantity - 1))}><Minus size={14} /></button><span>{quantity}</span><button aria-label="Increase quantity" onClick={() => setQuantity(quantity + 1)}><Plus size={14} /></button></div>
+        <button className="button button-dark add-button" disabled={!product.in_stock} onClick={() => { add(product, size, quantity); openCart(); }}>{product.in_stock ? "Add to bag" : "Sold out"} <ShoppingBag size={16} /></button>
+        <p className="detail-note">Need a hand? <Link to="/contact">Message us on WhatsApp</Link></p>
+      </div>
+    </div>
+  </div>;
+}
+
+function CartDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { lines, setQuantity, setSize, remove, subtotal } = useCart();
+  const [customerName, setCustomerName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [area, setArea] = useState("");
+  const [payment, setPayment] = useState<PaymentMethod>("MTN MoMo");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  useEffect(() => {
+    document.body.classList.toggle("drawer-open", open);
+    return () => document.body.classList.remove("drawer-open");
+  }, [open]);
+  async function submitOrder(event: FormEvent) {
+    event.preventDefault();
+    if (!lines.length) { setError("Your bag is empty."); return; }
+    if (!supabase) { setError("Add your Supabase settings to .env to place orders."); return; }
+    if (!whatsappNumber) { setError("Add VITE_WHATSAPP_NUMBER to your environment settings."); return; }
+    setError(""); setSuccess(""); setSending(true);
+    const whatsappWindow = window.open("about:blank", "_blank");
+    const items = lines.map((line) => ({ product_id: line.product.id, name: line.product.name, size: line.size, quantity: line.quantity, unit_price_zmw: line.product.price_zmw }));
+    const { error: saveError } = await supabase.from("orders").insert({
+      customer_name: customerName.trim(), phone: phone.trim(), delivery_area: area.trim(), payment_method: payment, items, total_zmw: subtotal,
+    });
+    if (saveError) {
+      whatsappWindow?.close();
+      setError(`Could not save your order: ${saveError.message}`); setSending(false); return;
+    }
+    const itemText = lines.map((line) => `• ${line.product.name} — ${line.size} × ${line.quantity}: ${formatZmw(line.product.price_zmw * line.quantity)}`).join("\n");
+    const message = `Hello Icarus Supply ZM! I'd like to place an order:\n\n${itemText}\n\nSubtotal: ${formatZmw(subtotal)}\nName: ${customerName.trim()}\nPhone: ${phone.trim()}\nDelivery area: ${area.trim()}\nPayment: ${payment}`;
+    if (whatsappWindow) whatsappWindow.location.href = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`;
+    else window.location.href = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`;
+    localStorage.removeItem(cartStorageKey);
+    window.dispatchEvent(new Event("icarus-cart-ordered"));
+    setSuccess("Order saved. Opening WhatsApp…"); setSending(false);
+  }
+  return <><button className={open ? "drawer-backdrop visible" : "drawer-backdrop"} onClick={onClose} aria-label="Close cart" tabIndex={open ? 0 : -1} /><aside className={open ? "cart-drawer open" : "cart-drawer"} aria-hidden={!open} aria-label="Shopping bag">
+    <div className="drawer-heading"><div><p className="eyebrow">YOUR SELECTION</p><h2>Your bag <span>({lines.reduce((sum, line) => sum + line.quantity, 0)})</span></h2></div><button className="icon-button" onClick={onClose} aria-label="Close cart"><X size={20} /></button></div>
+    {lines.length ? <><div className="cart-lines">{lines.map((line) => <div key={`${line.product.id}-${line.size}`} className="cart-line">
+      <Link to={`/product/${line.product.id}`} onClick={onClose} className="cart-image">{line.product.image_urls[0] ? <img src={line.product.image_urls[0]} alt="" /> : <span>IS</span>}</Link>
+      <div className="cart-line-info"><Link to={`/product/${line.product.id}`} onClick={onClose}>{line.product.name}</Link><small>{formatZmw(line.product.price_zmw)}</small><select className="cart-size-select" aria-label={`Size for ${line.product.name}`} value={line.size} onChange={(event) => setSize(line.product.id, line.size, event.target.value)}>{line.product.sizes.map((option) => <option key={option}>{option}</option>)}</select><div className="cart-quantity"><button aria-label="Decrease item quantity" onClick={() => line.quantity === 1 ? remove(line.product.id, line.size) : setQuantity(line.product.id, line.size, line.quantity - 1)}><Minus size={12} /></button><span>{line.quantity}</span><button aria-label="Increase item quantity" onClick={() => setQuantity(line.product.id, line.size, line.quantity + 1)}><Plus size={12} /></button><button className="remove-link" onClick={() => remove(line.product.id, line.size)}>Remove</button></div></div>
+      <strong className="cart-line-total">{formatZmw(line.product.price_zmw * line.quantity)}</strong>
+    </div>)}</div>
+    <form className="checkout-form" onSubmit={(event) => void submitOrder(event)}>
+      <div className="subtotal-row"><span>Subtotal</span><strong>{formatZmw(subtotal)}</strong></div><p className="checkout-note">Delivery fees confirmed on WhatsApp.</p>
+      <label>Your name<input required value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder="Full name" autoComplete="name" /></label>
+      <label>Phone number<input required type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+260 97 000 0000" autoComplete="tel" /></label>
+      <label>Delivery area<input required value={area} onChange={(event) => setArea(event.target.value)} placeholder="e.g. Kabulonga, Lusaka" /></label>
+      <label>Payment preference<span className="select-wrap"><select value={payment} onChange={(event) => setPayment(event.target.value as PaymentMethod)}><option>MTN MoMo</option><option>Airtel Money</option><option>Cash on Delivery</option></select><ChevronDown size={16} /></span></label>
+      {error && <p className="form-message error-notice">{error}</p>}{success && <p className="form-message success-message"><Check size={15} />{success}</p>}
+      <button className="button button-dark whatsapp-button" type="submit" disabled={sending}>{sending ? "Saving order…" : "Order on WhatsApp"} <ArrowRight size={16} /></button>
+    </form></> : <div className="empty-cart"><ShoppingBag size={28} /><h3>Your bag is taking a breather.</h3><p>Explore the collection and find your next favourite.</p><button className="button button-dark" onClick={onClose}>Continue shopping</button></div>}
+  </aside></>;
+}
+
+function ContactPage() {
+  const wa = whatsappNumber ? `https://wa.me/${whatsappNumber}` : "https://wa.me/";
+  return <div className="page-container inner-page contact-page"><p className="eyebrow">WE’RE HERE TO HELP</p><h1>Let’s talk.</h1><p className="contact-intro">Questions about sizing, delivery, or your next favourite? Reach our team directly.</p>
+    <div className="contact-grid"><a className="contact-card" href={wa} target="_blank" rel="noreferrer"><span className="contact-number">01 / WHATSAPP</span><h2>Message our team</h2><p>Order support, sizing advice and anything else you need.</p><span className="text-link">Chat on WhatsApp <ArrowRight size={15} /></span></a>
+      <a className="contact-card" href="https://instagram.com/icarussupplyzm" target="_blank" rel="noreferrer"><span className="contact-number">02 / INSTAGRAM</span><h2>@icarussupplyzm</h2><p>Follow along for new drops, styling and what’s next.</p><span className="text-link">Find us on Instagram <ArrowRight size={15} /></span></a>
+      <div className="contact-card"><span className="contact-number">03 / OPENING HOURS</span><h2>We’re around</h2><p>Monday – Saturday<br />09:00 – 18:00 CAT</p><span className="muted">We usually reply within one business day.</span></div>
+      <div className="contact-card"><span className="contact-number">04 / LUSAKA</span><h2>Delivery & pickup</h2><p>Delivery available across Lusaka. Pickup details are arranged directly with our team after you get in touch.</p><span className="muted">Delivery fees confirmed at checkout.</span></div></div>
+  </div>;
+}
+
+function AdminPage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState("");
+  useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return; }
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (error) setAuthError(error.message);
+      setUser(data.session?.user ?? null); setAuthLoading(false);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => setUser(session?.user ?? null));
+    return () => subscription.unsubscribe();
+  }, []);
+  if (!supabase) return <div className="page-container inner-page"><SetupNotice /></div>;
+  if (authLoading) return <div className="page-container inner-page">Checking your session…</div>;
+  if (!user) return <AdminLogin initialError={authError} />;
+  return <AdminDashboard user={user} />;
+}
+
+function AdminLogin({ initialError }: { initialError: string }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState(initialError);
+  const [busy, setBusy] = useState(false);
+  async function login(event: FormEvent) {
+    event.preventDefault(); if (!supabase) return;
+    setBusy(true); setError("");
+    const { error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    if (authError) setError(authError.message);
+    setBusy(false);
+  }
+  return <div className="page-container admin-login"><div className="login-card"><p className="eyebrow">ICARUS SUPPLY / ADMIN</p><h1>Seller sign in</h1><p className="muted">Use your Supabase Auth account to continue.</p><form className="admin-form" onSubmit={(event) => void login(event)}><label>Email<input type="email" required autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} /></label><label>Password<input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>{error && <p className="error-notice">{error}</p>}<button className="button button-dark" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button></form></div></div>;
+}
+
+function AdminDashboard({ user }: { user: User }) {
+  const [tab, setTab] = useState<"products" | "orders">("products");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<Product | null | "new">(null);
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(async () => {
+    if (!supabase) return;
+    setError("");
+    const [productResult, orderResult] = await Promise.all([
+      supabase.from("products").select("*").order("created_at", { ascending: false }),
+      supabase.from("orders").select("*").order("created_at", { ascending: false }),
+    ]);
+    if (productResult.error) setError(`Products: ${productResult.error.message}`);
+    else setProducts((productResult.data ?? []) as Product[]);
+    if (orderResult.error) setError((current) => current ? `${current} · Orders: ${orderResult.error.message}` : `Orders: ${orderResult.error.message}`);
+    else setOrders((orderResult.data ?? []) as Order[]);
+    setLoading(false);
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  async function toggleStock(product: Product) {
+    if (!supabase) return;
+    const { error: updateError } = await supabase.from("products").update({ in_stock: !product.in_stock }).eq("id", product.id);
+    if (updateError) setError(updateError.message); else await load();
+  }
+  async function deleteProduct(product: Product) {
+    if (!supabase || !window.confirm(`Delete "${product.name}"? This cannot be undone.`)) return;
+    const { error: deleteError } = await supabase.from("products").delete().eq("id", product.id);
+    if (deleteError) setError(deleteError.message); else await load();
+  }
+  async function updateOrder(id: string, status: OrderStatus) {
+    if (!supabase) return;
+    const { error: updateError } = await supabase.from("orders").update({ status }).eq("id", id);
+    if (updateError) setError(updateError.message); else await load();
+  }
+  async function signOut() {
+    if (!supabase) return;
+    const { error: signOutError } = await supabase.auth.signOut();
+    if (signOutError) setError(signOutError.message);
+  }
+  return <div className="page-container admin-page"><div className="admin-heading"><div><p className="eyebrow">ICARUS SUPPLY / ADMIN</p><h1>Seller dashboard</h1><p className="muted">{user.email}</p></div><button className="button button-outline" onClick={() => void signOut()}>Sign out</button></div>
+    <div className="admin-tabs"><button className={tab === "products" ? "admin-tab selected" : "admin-tab"} onClick={() => setTab("products")}>Products <span>{products.length}</span></button><button className={tab === "orders" ? "admin-tab selected" : "admin-tab"} onClick={() => setTab("orders")}>Orders <span>{orders.length}</span></button></div>
+    {error && <p className="notice error-notice">{error}</p>}
+    {tab === "products" ? <><div className="admin-action-row"><h2>Products</h2><button className="button button-dark" onClick={() => setEditing("new")}><Plus size={16} /> Add product</button></div>{loading ? <p>Loading dashboard…</p> : products.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Availability</th><th>Actions</th></tr></thead><tbody>{products.map((product) => <tr key={product.id}><td><div className="table-product">{product.image_urls[0] ? <img src={product.image_urls[0]} alt="" /> : <span className="table-placeholder">IS</span>}<strong>{product.name}</strong></div></td><td>{product.category}</td><td>{formatZmw(product.price_zmw)}</td><td><button className={product.in_stock ? "stock-pill in-stock" : "stock-pill sold-stock"} onClick={() => void toggleStock(product)}>{product.in_stock ? "In stock" : "Sold out"}</button></td><td><button className="table-action" onClick={() => setEditing(product)}>Edit</button><button className="table-action delete-action" onClick={() => void deleteProduct(product)}>Delete</button></td></tr>)}</tbody></table></div> : <div className="empty-state"><h3>No products yet</h3><p>Add your first product to start your storefront.</p></div>}</> :
+      <><div className="admin-action-row"><h2>Orders</h2><button className="button button-outline" onClick={() => void load()}>Refresh</button></div>{loading ? <p>Loading orders…</p> : orders.length ? <div className="admin-table-wrap"><table className="admin-table order-table"><thead><tr><th>Order</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr></thead><tbody>{orders.map((order) => <tr key={order.id}><td><strong>#{order.id.slice(0, 8)}</strong><small>{new Date(order.created_at).toLocaleDateString()}</small></td><td>{order.customer_name}<small>{order.phone} · {order.delivery_area}</small></td><td>{order.items.map((item) => `${item.name} (${item.size}) ×${item.quantity}`).join(", ")}</td><td>{formatZmw(order.total_zmw)}</td><td><select className="status-select" value={order.status} onChange={(event) => void updateOrder(order.id, event.target.value as OrderStatus)}><option value="pending">Pending</option><option value="confirmed">Confirmed</option><option value="delivered">Delivered</option><option value="cancelled">Cancelled</option></select></td></tr>)}</tbody></table></div> : <div className="empty-state"><h3>No orders yet</h3><p>Customer orders will appear here.</p></div>}</>}
+    {editing && <ProductEditor product={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void load(); }} />}
+  </div>;
+}
+
+function ProductEditor({ product, onClose, onSaved }: { product: Product | null; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(product?.name ?? "");
+  const [description, setDescription] = useState(product?.description ?? "");
+  const [category, setCategory] = useState<Category>(product?.category ?? "Tops");
+  const [price, setPrice] = useState(product?.price_zmw.toString() ?? "");
+  const [originalPrice, setOriginalPrice] = useState(product?.original_price_zmw?.toString() ?? "");
+  const [sizes, setSizes] = useState(product?.sizes.join(", ") ?? "");
+  const [color, setColor] = useState(product?.color ?? "");
+  const [isNew, setIsNew] = useState(product?.is_new ?? false);
+  const [inStock, setInStock] = useState(product?.in_stock ?? true);
+  const [images, setImages] = useState<string[]>(product?.image_urls ?? []);
+  const [files, setFiles] = useState<File[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase) return;
+    setBusy(true); setError("");
+    const urls = [...images];
+    for (const file of files) {
+      const path = `${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+      const { error: uploadError } = await supabase.storage.from("product-images").upload(path, file, { upsert: false });
+      if (uploadError) { setError(`Image upload failed: ${uploadError.message}`); setBusy(false); return; }
+      const { data } = supabase.storage.from("product-images").getPublicUrl(path);
+      urls.push(data.publicUrl);
+    }
+    const payload = {
+      name: name.trim(), description: description.trim(), category, price_zmw: Number(price),
+      original_price_zmw: originalPrice ? Number(originalPrice) : null,
+      sizes: sizes.split(",").map((part) => part.trim()).filter(Boolean), color: color.trim(), image_urls: urls, is_new: isNew, in_stock: inStock,
+    };
+    const result = product
+      ? await supabase.from("products").update(payload).eq("id", product.id)
+      : await supabase.from("products").insert(payload);
+    if (result.error) { setError(result.error.message); setBusy(false); return; }
+    setBusy(false); onSaved();
+  }
+  return <div className="modal-backdrop" role="presentation" onClick={onClose}><section className="editor-modal" role="dialog" aria-modal="true" aria-labelledby="editor-title" onClick={(event) => event.stopPropagation()}>
+    <div className="editor-heading"><div><p className="eyebrow">INVENTORY</p><h2 id="editor-title">{product ? "Edit product" : "Add a product"}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close editor"><X size={20} /></button></div>
+    <form className="admin-form editor-form" onSubmit={(event) => void save(event)}>
+      <label>Product name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <label>Description<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+      <div className="form-two-col"><label>Category<select value={category} onChange={(event) => setCategory(event.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label><label>Color<input required value={color} onChange={(event) => setColor(event.target.value)} /></label></div>
+      <div className="form-two-col"><label>Price (ZMW)<input type="number" min="0" step="0.01" required value={price} onChange={(event) => setPrice(event.target.value)} /></label><label>Original price (optional)<input type="number" min="0" step="0.01" value={originalPrice} onChange={(event) => setOriginalPrice(event.target.value)} /></label></div>
+      <label>Sizes <small>Separate sizes with commas. Use “One size” for accessories.</small><input required value={sizes} onChange={(event) => setSizes(event.target.value)} placeholder="S, M, L, XL" /></label>
+      <label>Product photos <small>Choose multiple images. Existing photos remain unless removed below.</small><input type="file" accept="image/*" multiple onChange={(event) => setFiles((current) => [...current, ...Array.from(event.target.files ?? [])])} /></label>
+      {(images.length > 0 || files.length > 0) && <div className="image-manage-row">{images.map((url, index) => <div key={url} className="managed-image"><img src={url} alt={`Product ${index + 1}`} /><button type="button" onClick={() => setImages((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove image ${index + 1}`}><X size={13} /></button></div>)}{files.map((file, index) => <span className="file-chip" key={`${file.name}-${index}`}>{file.name}</span>)}</div>}
+      <div className="checkbox-row"><label><input type="checkbox" checked={isNew} onChange={(event) => setIsNew(event.target.checked)} /> Mark as new</label><label><input type="checkbox" checked={inStock} onChange={(event) => setInStock(event.target.checked)} /> In stock</label></div>
+      {error && <p className="error-notice">{error}</p>}<div className="editor-actions"><button type="button" className="button button-outline" onClick={onClose}>Cancel</button><button className="button button-dark" disabled={busy}>{busy ? "Saving…" : "Save product"}</button></div>
+    </form>
+  </section></div>;
+}
+
+function SetupNotice() {
+  return <div className="setup-notice"><strong>Store setup needed</strong><p>Configure <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to connect this storefront to your Supabase project.</p></div>;
+}
+function Footer() {
+  return <footer className="site-footer"><Link to="/" className="wordmark footer-mark">ICARUS<span>SUPPLY ZM</span></Link><p>Everyday, elevated.</p><div><Link to="/">Shop</Link><Link to="/contact">Contact</Link><Link to="/admin">Seller login</Link></div><small>© {new Date().getFullYear()} Icarus Supply ZM</small></footer>;
+}
+function NotFound() { return <div className="page-container inner-page empty-state"><h1>Not found</h1><p>That page isn’t part of this collection.</p><Link className="button button-dark" to="/">Back to shop</Link></div>; }
+
+export default App;
