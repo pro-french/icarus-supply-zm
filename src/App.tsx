@@ -97,7 +97,7 @@ function App() {
 function Header() {
   const { count, openCart } = useCart();
   return <header className="site-header">
-    <Link to="/" className="wordmark" aria-label="Icarus Supply home"><img src="/logo.png" alt="Icarus Supply ZM" /></Link>
+    <Link to="/" className="wordmark" aria-label="Icarus Supply home"><img src="/logo.png" alt="Icarus Supply ZM" /><span className="wordmark-label">ICARUS SUPPLY ZM</span></Link>
     <nav className="desktop-nav" aria-label="Main navigation"><NavLink to="/">Shop</NavLink><NavLink to="/contact">Contact</NavLink></nav>
     <div className="header-actions">
       <Link to="/contact" className="header-contact">Need help?</Link>
