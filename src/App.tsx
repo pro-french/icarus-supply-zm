@@ -97,7 +97,7 @@ function App() {
 function Header() {
   const { count, openCart } = useCart();
   return <header className="site-header">
-    <Link to="/" className="wordmark" aria-label="Icarus Supply home">ICARUS<span>SUPPLY ZM</span></Link>
+    <Link to="/" className="wordmark" aria-label="Icarus Supply home"><img src="/logo.png" alt="Icarus Supply ZM" /></Link>
     <nav className="desktop-nav" aria-label="Main navigation"><NavLink to="/">Shop</NavLink><NavLink to="/contact">Contact</NavLink></nav>
     <div className="header-actions">
       <Link to="/contact" className="header-contact">Need help?</Link>
@@ -406,7 +406,7 @@ function SetupNotice() {
   return <div className="setup-notice"><strong>Store setup needed</strong><p>Configure <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to connect this storefront to your Supabase project.</p></div>;
 }
 function Footer() {
-  return <footer className="site-footer"><Link to="/" className="wordmark footer-mark">ICARUS<span>SUPPLY ZM</span></Link><p>Everyday, elevated.</p><div><Link to="/">Shop</Link><Link to="/contact">Contact</Link><Link to="/admin">Seller login</Link></div><small>© {new Date().getFullYear()} Icarus Supply ZM</small></footer>;
+  return <footer className="site-footer"><Link to="/" className="wordmark footer-mark"><img src="/logo.png" alt="Icarus Supply ZM" /></Link><p>Everyday, elevated.</p><div><Link to="/">Shop</Link><Link to="/contact">Contact</Link><Link to="/admin">Seller login</Link></div><small>© {new Date().getFullYear()} Icarus Supply ZM</small></footer>;
 }
 function NotFound() { return <div className="page-container inner-page empty-state"><h1>Not found</h1><p>That page isn’t part of this collection.</p><Link className="button button-dark" to="/">Back to shop</Link></div>; }
 
