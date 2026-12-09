@@ -253,6 +253,7 @@ function ProductPage() {
     <Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link>
     <div className="product-detail">
       <div className="gallery"><div className="gallery-main">{product.image_urls[imageIndex] ? <img src={product.image_urls[imageIndex]} alt={product.name} /> : <div className="image-placeholder"><span>IS / ZM</span></div>}<div className="gallery-counter">{String(imageIndex + 1).padStart(2, "0")} / {String(Math.max(product.image_urls.length, 1)).padStart(2, "0")}</div></div>
+        {product.video_url && <video className="product-video" src={product.video_url} controls playsInline aria-label={`${product.name} product video`}>Your browser does not support video playback.</video>}
         {product.image_urls.length > 1 && <div className="thumb-row">{product.image_urls.map((url, index) => <button key={url} className={index === imageIndex ? "thumb selected" : "thumb"} onClick={() => setImageIndex(index)} aria-label={`Show product image ${index + 1}`}><img src={url} alt="" /></button>)}</div>}
       </div>
       <div className="detail-copy">{product.is_new && <span className="badge detail-badge">New</span>}<p className="eyebrow">{product.category} / ICARUS SUPPLY</p><h1>{product.name}</h1><div className="detail-price">{formatZmw(product.price_zmw)}{sale && <del>{formatZmw(product.original_price_zmw!)}</del>}</div>
@@ -897,6 +898,8 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
   const [inStock, setInStock] = useState(product?.in_stock ?? true);
   const [images, setImages] = useState<string[]>(product?.image_urls ?? []);
   const [files, setFiles] = useState<File[]>([]);
+  const [videoUrl, setVideoUrl] = useState<string | null>(product?.video_url ?? null);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function save(event: FormEvent) {
@@ -911,10 +914,22 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
       const { data } = supabase.storage.from("product-images").getPublicUrl(path);
       urls.push(data.publicUrl);
     }
+    let finalVideoUrl = videoUrl;
+    if (videoFile) {
+      const path = `products/${crypto.randomUUID()}-${videoFile.name.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+      const { error: uploadError } = await supabase.storage.from(listingMediaBucket).upload(path, videoFile, {
+        contentType: videoFile.type,
+        cacheControl: "3600",
+        upsert: false,
+      });
+      if (uploadError) { setError(`Video upload failed: ${uploadError.message}`); setBusy(false); return; }
+      const { data } = supabase.storage.from(listingMediaBucket).getPublicUrl(path);
+      finalVideoUrl = data.publicUrl;
+    }
     const payload = {
       name: name.trim(), description: description.trim(), category, price_zmw: Number(price),
       original_price_zmw: originalPrice ? Number(originalPrice) : null,
-      sizes: sizes.split(",").map((part) => part.trim()).filter(Boolean), color: color.trim(), image_urls: urls, is_new: isNew, in_stock: inStock,
+      sizes: sizes.split(",").map((part) => part.trim()).filter(Boolean), color: color.trim(), image_urls: urls, video_url: finalVideoUrl, is_new: isNew, in_stock: inStock,
     };
     const result = product
       ? await supabase.from("products").update(payload).eq("id", product.id)
@@ -932,6 +947,8 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
       <label>Sizes <small>Separate sizes with commas. Use “One size” for accessories.</small><input required value={sizes} onChange={(event) => setSizes(event.target.value)} placeholder="S, M, L, XL" /></label>
       <label>Product photos <small>Choose multiple images. Existing photos remain unless removed below.</small><input type="file" accept="image/*" multiple onChange={(event) => setFiles((current) => [...current, ...Array.from(event.target.files ?? [])])} /></label>
       {(images.length > 0 || files.length > 0) && <div className="image-manage-row">{images.map((url, index) => <div key={url} className="managed-image"><img src={url} alt={`Product ${index + 1}`} /><button type="button" onClick={() => setImages((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove image ${index + 1}`}><X size={13} /></button></div>)}{files.map((file, index) => <span className="file-chip" key={`${file.name}-${index}`}>{file.name}</span>)}</div>}
+      <label>Product video (MP4/WebM/MOV) <small>Optional. Existing video stays unless you replace or remove it.</small><input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} /></label>
+      {(videoFile || videoUrl) && <div className="image-manage-row">{videoFile ? <span className="file-chip">{videoFile.name}</span> : <a className="file-chip" href={videoUrl ?? undefined} target="_blank" rel="noreferrer">Current product video</a>}<button type="button" className="table-action delete-action" onClick={() => { setVideoFile(null); setVideoUrl(null); }}>Remove video</button></div>}
       <div className="checkbox-row"><label><input type="checkbox" checked={isNew} onChange={(event) => setIsNew(event.target.checked)} /> Mark as new</label><label><input type="checkbox" checked={inStock} onChange={(event) => setInStock(event.target.checked)} /> In stock</label></div>
       {error && <p className="error-notice">{error}</p>}<div className="editor-actions"><button type="button" className="button button-outline" onClick={onClose}>Cancel</button><button className="button button-dark" disabled={busy}>{busy ? "Saving…" : "Save product"}</button></div>
     </form>

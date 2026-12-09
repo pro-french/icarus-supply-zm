@@ -95,6 +95,7 @@ create table if not exists public.products (
   sizes text[] not null default '{}',
   color text not null,
   image_urls text[] not null default '{}',
+  video_url text,
   is_new boolean not null default false,
   in_stock boolean not null default true,
   created_at timestamptz not null default now()

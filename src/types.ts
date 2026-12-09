@@ -41,6 +41,7 @@ export interface Product {
   sizes: string[];
   color: string;
   image_urls: string[];
+  video_url: string | null;
   is_new: boolean;
   in_stock: boolean;
   created_at: string;
