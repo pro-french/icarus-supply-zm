@@ -2,6 +2,34 @@ export const categories = ["Tops", "Bottoms", "Outerwear", "Shoes", "Accessories
 export type Category = (typeof categories)[number];
 export type OrderStatus = "pending" | "confirmed" | "delivered" | "cancelled";
 export type PaymentMethod = "MTN MoMo" | "Airtel Money" | "Cash on Delivery";
+export type UserRole = "admin" | "seller";
+export type ContactPlatform = "whatsapp" | "instagram";
+
+export interface SellerAccount {
+  id: string;
+  business_name: string;
+  role: UserRole;
+  contact_platform: ContactPlatform;
+  contact_link: string;
+  accepted_terms_at: string | null;
+  created_at: string;
+}
+
+export interface Listing {
+  id: string;
+  seller_id: string;
+  title: string;
+  price: number;
+  description: string;
+  image_url: string | null;
+  video_url: string | null;
+  created_at: string;
+}
+
+export interface PublicListing extends Listing {
+  seller: Pick<SellerAccount, "id" | "business_name" | "contact_platform" | "contact_link">
+    | Pick<SellerAccount, "id" | "business_name" | "contact_platform" | "contact_link">[];
+}
 
 export interface Product {
   id: string;

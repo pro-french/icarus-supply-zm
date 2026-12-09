@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Minus, Plus, Search, ShoppingBag, X } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
-import { categories, type CartLine, type Category, type Order, type OrderStatus, type PaymentMethod, type Product } from "./types";
-import { formatZmw, supabase, whatsappNumber } from "./lib/supabase";
+import { categories, type CartLine, type Category, type Listing, type Order, type OrderStatus, type PaymentMethod, type Product, type PublicListing, type SellerAccount } from "./types";
+import { formatZmw, sellerOrderUrl, supabase, whatsappNumber } from "./lib/supabase";
 
 type CartContextValue = {
   lines: CartLine[];
@@ -22,6 +22,29 @@ const useCart = () => {
   return value;
 };
 const cartStorageKey = "icarus-supply-cart";
+const listingMediaBucket = "listing-media";
+
+function isSecureMediaUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+async function getFunctionFailureMessage(error: { message: string; context: unknown }): Promise<string> {
+  if (error.context instanceof Response) {
+    try {
+      const body: unknown = await error.context.clone().json();
+      if (typeof body === "object" && body !== null && "error" in body && typeof body.error === "string") {
+        return body.error;
+      }
+    } catch {
+      return error.message;
+    }
+  }
+  return error.message;
+}
 
 function useStoredCart() {
   const [lines, setLines] = useState<CartLine[]>(() => {
@@ -143,8 +166,52 @@ function ShopPage() {
       {error && <p className="notice error-notice">Could not load products: {error}</p>}
       {loading ? <div className="empty-state">Loading the collection…</div> : visible.length > 0 ? <div className="product-grid">{visible.map((product) => <ProductCard key={product.id} product={product} />)}</div> : <div className="empty-state"><span className="empty-mark">—</span><h3>{products.length ? "No pieces found" : "The next drop is on its way"}</h3><p>{products.length ? "Try another search or category." : "Check back soon for the latest from Icarus Supply."}</p></div>}
     </section>
+    <SellerListingSection />
     <section className="newsletter-band"><p className="eyebrow">KEEP YOUR EYES UP</p><h2>Good things are<br />on the horizon.</h2><Link to="/contact" className="text-link">Talk to our team <ArrowRight size={15} /></Link></section>
   </div>;
+}
+
+function SellerListingSection() {
+  const [listings, setListings] = useState<PublicListing[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      if (!supabase) { setLoading(false); return; }
+      const { data, error: queryError } = await supabase
+        .from("listings")
+        .select("id,seller_id,title,price,description,image_url,video_url,created_at,seller:sellers(id,business_name,contact_platform,contact_link)")
+        .order("created_at", { ascending: false });
+      if (!active) return;
+      if (queryError) setError(queryError.message);
+      else setListings((data ?? []) as PublicListing[]);
+      setLoading(false);
+    }
+    void load();
+    return () => { active = false; };
+  }, []);
+
+  return <section className="seller-listings page-container" aria-labelledby="seller-listings-title">
+    <div className="section-heading"><div><p className="eyebrow">INDEPENDENT BUSINESSES</p><h2 id="seller-listings-title">Shop our sellers</h2></div></div>
+    {error && <p className="notice error-notice">Could not load seller listings: {error}</p>}
+    {loading ? <div className="empty-state">Loading seller listings…</div> : listings.length ? <div className="product-grid">
+      {listings.map((listing) => {
+        const seller = Array.isArray(listing.seller) ? listing.seller[0] : listing.seller;
+        const orderUrl = seller ? sellerOrderUrl(seller.contact_platform, seller.contact_link, listing.title, listing.price) : null;
+        return <article className="seller-listing-card" key={listing.id}>
+          <div className="product-image-wrap">{listing.image_url ? <img src={listing.image_url} alt={listing.title} loading="lazy" /> : <div className="image-placeholder"><span>SELLER LISTING</span></div>}</div>
+          <div className="product-meta"><div><h3>{listing.title}</h3><p>{seller?.business_name ?? "Seller profile unavailable"}</p></div><div className="price">{formatZmw(listing.price)}</div></div>
+          {listing.description && <p className="seller-listing-description">{listing.description}</p>}
+          {listing.video_url && <a className="seller-video-link" href={listing.video_url} target="_blank" rel="noreferrer">Watch product video</a>}
+          {orderUrl
+            ? <a className="button button-dark seller-order-button" href={orderUrl} target="_blank" rel="noreferrer">Order via {seller?.contact_platform === "whatsapp" ? "WhatsApp" : "Instagram"} <ArrowRight size={15} /></a>
+            : <p className="seller-contact-error">Seller contact link is invalid or unavailable.</p>}
+        </article>;
+      })}
+    </div> : <div className="empty-state"><h3>No seller listings yet</h3><p>Listings from participating businesses will appear here.</p></div>}
+  </section>;
 }
 
 function ProductCard({ product }: { product: Product }) {
@@ -281,7 +348,481 @@ function AdminPage() {
   if (!supabase) return <div className="page-container inner-page"><SetupNotice /></div>;
   if (authLoading) return <div className="page-container inner-page">Checking your session…</div>;
   if (!user) return <AdminLogin initialError={authError} />;
-  return <AdminDashboard user={user} />;
+  return <RoleDashboard user={user} />;
+}
+
+function RoleDashboard({ user }: { user: User }) {
+  const [profile, setProfile] = useState<SellerAccount | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    async function loadProfile() {
+      if (!supabase) { setLoading(false); return; }
+      const { data, error: queryError } = await supabase
+        .from("sellers")
+        .select("id,business_name,role,contact_platform,contact_link,accepted_terms_at,created_at")
+        .eq("id", user.id)
+        .maybeSingle();
+      if (!active) return;
+      if (queryError) setError(queryError.message);
+      else if (data) setProfile(data as SellerAccount);
+      setLoading(false);
+    }
+    void loadProfile();
+    return () => { active = false; };
+  }, [user.id]);
+
+  if (loading) return <div className="page-container inner-page">Loading account…</div>;
+  if (error) return <div className="page-container inner-page"><p className="notice error-notice">Could not load your seller profile: {error}</p></div>;
+  if (!profile) return <div className="page-container inner-page"><div className="setup-notice"><strong>Account role not configured</strong><p>An administrator must add a seller profile for <code>{user.email}</code> and assign the admin or seller role. See the onboarding steps in README.</p></div></div>;
+  if (profile.role === "seller" && !profile.accepted_terms_at) {
+    return <SellerTermsOnboarding onAccepted={(acceptedAt) => setProfile({ ...profile, accepted_terms_at: acceptedAt })} />;
+  }
+  return <>
+    <SellerDashboard user={user} profile={profile} onProfileUpdated={setProfile} />
+    {profile.role === "admin" && <AdminDashboard user={user} />}
+  </>;
+}
+
+function SellerTermsOnboarding({ onAccepted }: { onAccepted: (acceptedAt: string) => void }) {
+  const [agreed, setAgreed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function acceptTerms(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase || !agreed) return;
+    setBusy(true);
+    setError("");
+    const { data, error: acceptError } = await supabase.rpc("accept_seller_terms");
+    if (acceptError) setError(`Could not record your acceptance: ${acceptError.message}`);
+    else if (typeof data !== "string" || !data) setError("Could not confirm your acceptance. Please try again.");
+    else {
+      onAccepted(data);
+      return;
+    }
+    setBusy(false);
+  }
+
+  return <div className="page-container seller-terms-page">
+    <article className="seller-terms">
+      <p className="eyebrow">SELLER ONBOARDING</p>
+      <h1>Icarus Supply ZM Seller Terms &amp; Conditions</h1>
+      <ol className="seller-terms-list">
+        <li><h2>Our Role (Website Maintenance Only)</h2><p>Icarus Supply ZM provides the online platform, hosting, and technical maintenance to showcase your products. All customer inquiries, orders, payments, and deliveries are handled directly between you and your customers via your linked WhatsApp or Instagram account. Icarus Supply ZM is not responsible for order fulfillment, product quality, or customer disputes.</p></li>
+        <li><h2>Weekly Payment Plan</h2><p>Access to a seller account is subject to the agreed weekly fee. Payments must be made on time each week. Payment plans and fees may change, and you will be notified at least one week in advance. Failure to pay within the agreed grace period may result in your listings being temporarily hidden or your account being suspended or deleted until the balance is cleared.</p></li>
+        <li><h2>Product Listings &amp; Content</h2><p>You are responsible for ensuring that all product photos, descriptions, and prices you upload are accurate, honest, and legal to sell. Prohibited, counterfeit, or misleading items are not allowed and may be removed immediately without notice.</p></li>
+        <li><h2>Account &amp; Post Deletion</h2><p>Icarus Supply ZM reserves the right to delete any product listing or terminate any seller account at any time if these terms are violated, if weekly payments are overdue, or if the platform undergoes structural changes. You may also request to have your account and listings removed at any time.</p></li>
+        <li><h2>Platform Maintenance &amp; Availability</h2><p>While we work to keep the website online and running smoothly, occasional downtime may occur for updates or maintenance. Icarus Supply ZM is not liable for lost sales during maintenance windows.</p></li>
+      </ol>
+      <form className="seller-terms-form" onSubmit={(event) => void acceptTerms(event)}>
+        <label><input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} required /> <span>I agree to the Terms &amp; Conditions</span></label>
+        {error && <p className="error-notice" role="alert">{error}</p>}
+        <button className="button button-dark" disabled={!agreed || busy}>{busy ? "Saving acceptance…" : "Accept and continue"}</button>
+      </form>
+    </article>
+  </div>;
+}
+
+function SellerDashboard({ user, profile, onProfileUpdated }: {
+  user: User;
+  profile: SellerAccount;
+  onProfileUpdated: (profile: SellerAccount) => void;
+}) {
+  const [listings, setListings] = useState<Listing[]>([]);
+  const [businessName, setBusinessName] = useState(profile.business_name);
+  const [contactPlatform, setContactPlatform] = useState(profile.contact_platform);
+  const [contactLink, setContactLink] = useState(profile.contact_link);
+  const [editing, setEditing] = useState<Listing | null>(null);
+  const [title, setTitle] = useState("");
+  const [price, setPrice] = useState("");
+  const [description, setDescription] = useState("");
+  const [imageUrl, setImageUrl] = useState("");
+  const [videoUrl, setVideoUrl] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [listingsLoadError, setListingsLoadError] = useState("");
+  const [totalWebsiteListings, setTotalWebsiteListings] = useState<number | null>(null);
+  const [sellerAnalytics, setSellerAnalytics] = useState<Array<{
+    id: string;
+    business_name: string;
+    contact_platform: SellerAccount["contact_platform"];
+    listing_count: number;
+  }>>([]);
+  const [analyticsError, setAnalyticsError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [sellerActionBusy, setSellerActionBusy] = useState(false);
+  const [sellerActionError, setSellerActionError] = useState("");
+  const [sellerActionMessage, setSellerActionMessage] = useState("");
+  const [newSellerBusinessName, setNewSellerBusinessName] = useState("");
+  const [newSellerEmail, setNewSellerEmail] = useState("");
+  const [newSellerPassword, setNewSellerPassword] = useState("");
+  const [newSellerContactPlatform, setNewSellerContactPlatform] = useState<SellerAccount["contact_platform"]>("whatsapp");
+  const [newSellerContactLink, setNewSellerContactLink] = useState("");
+
+  const loadListings = useCallback(async () => {
+    if (!supabase) return;
+    setLoading(true);
+    setAnalyticsError("");
+    const pageSize = 500;
+    const loadedListings: Listing[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let query = supabase
+        .from("listings")
+        .select("id,seller_id,title,price,description,image_url,video_url,created_at")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (profile.role === "seller") query = query.eq("seller_id", user.id);
+      const { data, error: queryError } = await query;
+      if (queryError) {
+        setListingsLoadError(queryError.message);
+        setTotalWebsiteListings(null);
+        setSellerAnalytics([]);
+        setLoading(false);
+        return;
+      }
+      const batch = (data ?? []) as Listing[];
+      loadedListings.push(...batch);
+      if (batch.length < pageSize) break;
+    }
+    setListings(loadedListings);
+    setListingsLoadError("");
+    if (profile.role === "admin") {
+      setTotalWebsiteListings(loadedListings.length);
+      const sellers: Array<{ id: string; business_name: string; contact_platform: SellerAccount["contact_platform"] }> = [];
+      for (let offset = 0; ; offset += pageSize) {
+        const { data, error: sellerError } = await supabase
+          .from("sellers")
+          .select("id,business_name,contact_platform")
+          .eq("role", "seller")
+          .order("business_name", { ascending: true })
+          .order("id", { ascending: true })
+          .range(offset, offset + pageSize - 1);
+        if (sellerError) {
+          setAnalyticsError(sellerError.message);
+          setSellerAnalytics([]);
+          setLoading(false);
+          return;
+        }
+        const batch = data ?? [];
+        sellers.push(...batch);
+        if (batch.length < pageSize) break;
+      }
+      const counts = new Map<string, number>();
+      for (const listing of loadedListings) {
+        counts.set(listing.seller_id, (counts.get(listing.seller_id) ?? 0) + 1);
+      }
+      setSellerAnalytics(sellers.map((seller) => ({
+          id: seller.id,
+          business_name: seller.business_name,
+          contact_platform: seller.contact_platform,
+          listing_count: counts.get(seller.id) ?? 0,
+      })));
+      setAnalyticsError("");
+    } else {
+      setTotalWebsiteListings(null);
+      setSellerAnalytics([]);
+      setAnalyticsError("");
+    }
+    setLoading(false);
+  }, [profile.role, user.id]);
+
+  useEffect(() => { void loadListings(); }, [loadListings]);
+
+  function startEditing(listing: Listing) {
+    setEditing(listing);
+    setTitle(listing.title);
+    setPrice(String(listing.price));
+    setDescription(listing.description);
+    setImageUrl(listing.image_url ?? "");
+    setVideoUrl(listing.video_url ?? "");
+    setImageFile(null);
+    setVideoFile(null);
+    setError("");
+    setMessage("");
+  }
+
+  function resetEditor() {
+    setEditing(null);
+    setTitle("");
+    setPrice("");
+    setDescription("");
+    setImageUrl("");
+    setVideoUrl("");
+    setImageFile(null);
+    setVideoFile(null);
+  }
+
+  function chooseMediaFile(file: File | undefined, kind: "image" | "video") {
+    if (!file) return;
+    const allowedTypes = kind === "image"
+      ? ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"]
+      : ["video/mp4", "video/webm", "video/quicktime"];
+    if (!allowedTypes.includes(file.type)) {
+      if (kind === "image") setImageFile(null);
+      else setVideoFile(null);
+      setError(`Choose a supported ${kind} file (${kind === "image" ? "JPEG, PNG, WebP, GIF or AVIF" : "MP4, WebM or MOV"}).`);
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      if (kind === "image") setImageFile(null);
+      else setVideoFile(null);
+      setError("Each image or video must be 50 MB or smaller.");
+      return;
+    }
+    setError("");
+    setMessage("");
+    if (kind === "image") {
+      setImageFile(file);
+      setImageUrl("");
+    } else {
+      setVideoFile(file);
+      setVideoUrl("");
+    }
+  }
+
+  async function uploadMedia(file: File): Promise<{ path: string; url: string } | { error: string }> {
+    if (!supabase) return { error: "Supabase is not configured." };
+    const extension = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") ?? "";
+    const path = `${user.id}/${crypto.randomUUID()}${extension ? `.${extension}` : ""}`;
+    const { error: uploadError } = await supabase.storage.from(listingMediaBucket).upload(path, file, {
+      contentType: file.type,
+      cacheControl: "3600",
+      upsert: false,
+    });
+    if (uploadError) return { error: uploadError.message };
+    const { data } = supabase.storage.from(listingMediaBucket).getPublicUrl(path);
+    return { path, url: data.publicUrl };
+  }
+
+  async function cleanupUploadedMedia(paths: string[]): Promise<string> {
+    if (!supabase || !paths.length) return "";
+    const { error: cleanupError } = await supabase.storage.from(listingMediaBucket).remove(paths);
+    return cleanupError ? ` Uploaded file cleanup failed: ${cleanupError.message}` : "";
+  }
+
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase) return;
+    if (!sellerOrderUrl(contactPlatform, contactLink, "listing", 0)) {
+      setError("Enter a valid WhatsApp number/link or Instagram username/profile URL for the selected platform.");
+      return;
+    }
+    setBusy(true); setError(""); setMessage("");
+    const changes = { business_name: businessName.trim(), contact_platform: contactPlatform, contact_link: contactLink.trim() };
+    const { error: updateError } = await supabase.from("sellers").update(changes).eq("id", user.id);
+    if (updateError) setError(`Could not save your profile: ${updateError.message}`);
+    else {
+      onProfileUpdated({ ...profile, ...changes });
+      setMessage("Seller profile saved.");
+    }
+    setBusy(false);
+  }
+
+  async function saveListing(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase) return;
+    if ((!imageFile && imageUrl.trim() && !isSecureMediaUrl(imageUrl.trim())) ||
+      (!videoFile && videoUrl.trim() && !isSecureMediaUrl(videoUrl.trim()))) {
+      setError("Use secure HTTPS URLs for listing images and videos.");
+      return;
+    }
+    setBusy(true); setError(""); setMessage("");
+    const uploadedPaths: string[] = [];
+    let finalImageUrl = imageUrl.trim() || null;
+    let finalVideoUrl = videoUrl.trim() || null;
+    if (imageFile) {
+      const upload = await uploadMedia(imageFile);
+      if ("error" in upload) {
+        setError(`Image upload failed: ${upload.error}`);
+        setBusy(false);
+        return;
+      }
+      uploadedPaths.push(upload.path);
+      finalImageUrl = upload.url;
+    }
+    if (videoFile) {
+      const upload = await uploadMedia(videoFile);
+      if ("error" in upload) {
+        const cleanupError = await cleanupUploadedMedia(uploadedPaths);
+        setError(`Video upload failed: ${upload.error}.${cleanupError}`);
+        setBusy(false);
+        return;
+      }
+      uploadedPaths.push(upload.path);
+      finalVideoUrl = upload.url;
+    }
+    const payload = {
+      title: title.trim(),
+      price: Number(price),
+      description: description.trim(),
+      image_url: finalImageUrl,
+      video_url: finalVideoUrl,
+    };
+    const result = editing
+      ? await supabase.from("listings").update(payload).eq("id", editing.id)
+      : await supabase.from("listings").insert({ ...payload, seller_id: user.id });
+    if (result.error) {
+      const cleanupError = await cleanupUploadedMedia(uploadedPaths);
+      setError(`Could not save listing: ${result.error.message}.${cleanupError}`);
+      setBusy(false);
+      return;
+    }
+    resetEditor();
+    setMessage(editing ? "Listing updated." : "Listing published.");
+    await loadListings();
+    setBusy(false);
+  }
+
+  async function deleteListing(listing: Listing) {
+    if (!supabase || !window.confirm(`Delete "${listing.title}"? This cannot be undone.`)) return;
+    setError(""); setMessage("");
+    const { error: deleteError } = await supabase.from("listings").delete().eq("id", listing.id);
+    if (deleteError) setError(`Could not delete listing: ${deleteError.message}`);
+    else { setMessage("Listing deleted."); await loadListings(); }
+  }
+
+  async function createSeller(event: FormEvent) {
+    event.preventDefault();
+    if (!supabase) return;
+    setSellerActionError("");
+    setSellerActionMessage("");
+    if (!sellerOrderUrl(newSellerContactPlatform, newSellerContactLink, "listing", 0)) {
+      setSellerActionError("Enter a valid WhatsApp number/link or Instagram username/profile URL.");
+      return;
+    }
+    setSellerActionBusy(true);
+    const { data, error: createError } = await supabase.functions.invoke<{ seller_id: string }>("admin-sellers", {
+      body: {
+        action: "create_seller",
+        business_name: newSellerBusinessName.trim(),
+        email: newSellerEmail.trim(),
+        temporary_password: newSellerPassword,
+        contact_platform: newSellerContactPlatform,
+        contact_link: newSellerContactLink.trim(),
+      },
+    });
+    if (createError) {
+      setSellerActionError(`Could not create seller: ${await getFunctionFailureMessage(createError)}`);
+      setSellerActionBusy(false);
+      return;
+    }
+    if (!data?.seller_id) {
+      setSellerActionError("The seller account was not created. The Edge Function returned no seller ID.");
+      setSellerActionBusy(false);
+      return;
+    }
+    setNewSellerBusinessName("");
+    setNewSellerEmail("");
+    setNewSellerPassword("");
+    setNewSellerContactLink("");
+    setSellerActionMessage(`Seller account created for ${newSellerEmail.trim()}. Share the temporary password with them securely.`);
+    await loadListings();
+    setSellerActionBusy(false);
+  }
+
+  async function deleteSeller(seller: { id: string; business_name: string }) {
+    if (!supabase || !window.confirm(`Delete seller "${seller.business_name}" and permanently remove their account, listings, and uploaded listing media?`)) return;
+    setSellerActionBusy(true);
+    setSellerActionError("");
+    setSellerActionMessage("");
+    const { data, error: deleteError } = await supabase.functions.invoke<{ deleted: boolean; warning?: string }>("admin-sellers", {
+      body: { action: "delete_seller", seller_id: seller.id },
+    });
+    if (deleteError) {
+      setSellerActionError(`Could not delete seller: ${await getFunctionFailureMessage(deleteError)}`);
+      setSellerActionBusy(false);
+      return;
+    }
+    if (!data?.deleted) {
+      setSellerActionError("The seller account was not deleted. The Edge Function did not confirm the deletion.");
+      setSellerActionBusy(false);
+      return;
+    }
+    if (data.warning) setSellerActionError(data.warning);
+    else setSellerActionMessage(`Seller "${seller.business_name}" and their listings were deleted.`);
+    await loadListings();
+    setSellerActionBusy(false);
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    const { error: signOutError } = await supabase.auth.signOut();
+    if (signOutError) setError(signOutError.message);
+  }
+
+  return <div className="page-container admin-page">
+    <div className="admin-heading"><div><p className="eyebrow">ICARUS SUPPLY / {profile.role.toUpperCase()}</p><h1>{profile.business_name}</h1><p className="muted">{user.email} · {profile.role}</p></div><button className="button button-outline" onClick={() => void signOut()}>Sign out</button></div>
+    {profile.role === "admin" && <>
+      <section className="admin-analytics-panel">
+        <div className="admin-action-row"><h2>Listing analytics</h2><button className="button button-outline" onClick={() => void loadListings()}>Refresh</button></div>
+        <div className="analytics-total"><strong>{loading ? "…" : totalWebsiteListings === null ? "—" : totalWebsiteListings}</strong><span>Total listings across the website</span></div>
+        {analyticsError && <p className="notice error-notice">Could not load seller analytics: {analyticsError}</p>}
+        {!loading && !analyticsError && (sellerAnalytics.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Business</th><th>Contact platform</th><th>Listings</th><th>Account</th></tr></thead><tbody>{sellerAnalytics.map((seller) => <tr key={seller.id}><td>{seller.business_name}</td><td>{seller.contact_platform === "whatsapp" ? "WhatsApp" : "Instagram"}</td><td>{seller.listing_count}</td><td><button className="table-action delete-action" disabled={sellerActionBusy} onClick={() => void deleteSeller(seller)}>Delete Seller</button></td></tr>)}</tbody></table></div> : <div className="empty-state"><h3>No seller accounts yet</h3><p>Create a seller account below to get started.</p></div>)}
+      </section>
+      <section className="admin-seller-create">
+        <h2>Create a seller account</h2>
+        <p className="muted">The seller will sign in with the temporary password and accept the terms before accessing their dashboard.</p>
+        <form className="admin-form seller-create-form" onSubmit={(event) => void createSeller(event)}>
+          <label>Business name<input required maxLength={120} value={newSellerBusinessName} onChange={(event) => setNewSellerBusinessName(event.target.value)} /></label>
+          <div className="form-two-col">
+            <label>Email<input type="email" required maxLength={254} autoComplete="email" value={newSellerEmail} onChange={(event) => setNewSellerEmail(event.target.value)} /></label>
+            <label>Temporary password<input type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={newSellerPassword} onChange={(event) => setNewSellerPassword(event.target.value)} /><small>Use at least 12 characters and share it with the seller securely.</small></label>
+          </div>
+          <div className="form-two-col">
+            <label>Contact platform<select value={newSellerContactPlatform} onChange={(event) => setNewSellerContactPlatform(event.target.value as SellerAccount["contact_platform"])}><option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option></select></label>
+            <label>WhatsApp / Instagram link<input required value={newSellerContactLink} onChange={(event) => setNewSellerContactLink(event.target.value)} placeholder="WhatsApp number/link or Instagram username/link" /></label>
+          </div>
+          {sellerActionError && <p className="error-notice" role="alert">{sellerActionError}</p>}
+          {sellerActionMessage && <p className="form-message success-message"><Check size={15} />{sellerActionMessage}</p>}
+          <button className="button button-dark" disabled={sellerActionBusy}>{sellerActionBusy ? "Working…" : "Create seller account"}</button>
+        </form>
+      </section>
+    </>}
+    <section className="seller-profile-panel">
+      <h2>Seller contact details</h2>
+      <p className="muted">These details are shown on your listings and receive customer orders.</p>
+      <form className="admin-form seller-profile-form" onSubmit={(event) => void saveProfile(event)}>
+        <label>Business name<input required value={businessName} onChange={(event) => setBusinessName(event.target.value)} /></label>
+        <div className="form-two-col">
+          <label>Order platform<select value={contactPlatform} onChange={(event) => setContactPlatform(event.target.value as SellerAccount["contact_platform"])}><option value="whatsapp">WhatsApp</option><option value="instagram">Instagram</option></select></label>
+          <label>Contact link<input required value={contactLink} onChange={(event) => setContactLink(event.target.value)} placeholder="WhatsApp number/link or Instagram username/link" /></label>
+        </div>
+        <button className="button button-outline" disabled={busy}>Save contact details</button>
+      </form>
+    </section>
+    <div className="seller-listing-manager">
+      <div className="admin-action-row"><h2>{profile.role === "admin" ? "All website listings / post moderation" : "Your listings"} <span className="seller-listing-count">{loading ? "…" : listingsLoadError ? "—" : listings.length}</span></h2></div>
+      <form className="admin-form listing-editor-form" onSubmit={(event) => void saveListing(event)}>
+        <h3>{editing ? "Edit listing" : "Add a listing"}</h3>
+        <label>Title<input required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+        <label>Description<textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+        <div className="form-two-col">
+          <label>Price (ZMW)<input type="number" min="0" step="0.01" required value={price} onChange={(event) => setPrice(event.target.value)} /></label>
+          <label>Image URL<input type="url" value={imageUrl} onChange={(event) => { setImageUrl(event.target.value); setImageFile(null); }} placeholder="Paste an image URL" /></label>
+        </div>
+        <label>Or upload an image<input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={(event) => { chooseMediaFile(event.target.files?.[0], "image"); event.target.value = ""; }} /><small>JPEG, PNG, WebP, GIF or AVIF; up to 50 MB.</small></label>
+        {imageFile && <div className="selected-media"><span className="file-chip">{imageFile.name}</span><button type="button" className="table-action delete-action" onClick={() => setImageFile(null)}>Remove selected image</button></div>}
+        <div className="form-two-col">
+          <label>Video URL (optional)<input type="url" value={videoUrl} onChange={(event) => { setVideoUrl(event.target.value); setVideoFile(null); }} placeholder="Paste a video URL" /></label>
+          <label>Or upload a video<input type="file" accept="video/mp4,video/webm,video/quicktime" onChange={(event) => { chooseMediaFile(event.target.files?.[0], "video"); event.target.value = ""; }} /><small>MP4, WebM or MOV; up to 50 MB.</small></label>
+        </div>
+        {videoFile && <div className="selected-media"><span className="file-chip">{videoFile.name}</span><button type="button" className="table-action delete-action" onClick={() => setVideoFile(null)}>Remove selected video</button></div>}
+        <div className="editor-actions">{editing && <button type="button" className="button button-outline" onClick={resetEditor}>Cancel edit</button>}<button className="button button-dark" disabled={busy}>{busy ? "Saving…" : editing ? "Save changes" : "Publish listing"}</button></div>
+      </form>
+      {error && <p className="notice error-notice">{error}</p>}{message && <p className="form-message success-message"><Check size={15} />{message}</p>}
+      {loading ? <p>Loading listings…</p> : listingsLoadError ? <p className="notice error-notice">Could not load listings: {listingsLoadError}</p> : listings.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Title</th>{profile.role === "admin" && <th>Seller</th>}<th>Price</th><th>Created</th><th>Actions</th></tr></thead><tbody>{listings.map((listing) => {
+        const owner = sellerAnalytics.find((seller) => seller.id === listing.seller_id);
+        return <tr key={listing.id}><td>{listing.title}</td>{profile.role === "admin" && <td>{owner?.business_name ?? (listing.seller_id === user.id ? profile.business_name : "Unknown seller")}<small>{owner?.contact_platform ?? (listing.seller_id === user.id ? profile.contact_platform : "")}</small></td>}<td>{formatZmw(listing.price)}</td><td>{new Date(listing.created_at).toLocaleDateString()}</td><td><button className="table-action" onClick={() => startEditing(listing)}>Edit</button><button className="table-action delete-action" onClick={() => void deleteListing(listing)}>Delete</button></td></tr>;
+      })}</tbody></table></div> : <div className="empty-state"><h3>No listings yet</h3><p>Publish a listing to show it in the seller marketplace.</p></div>}
+    </div>
+  </div>;
 }
 
 function AdminLogin({ initialError }: { initialError: string }) {
@@ -335,12 +876,7 @@ function AdminDashboard({ user }: { user: User }) {
     const { error: updateError } = await supabase.from("orders").update({ status }).eq("id", id);
     if (updateError) setError(updateError.message); else await load();
   }
-  async function signOut() {
-    if (!supabase) return;
-    const { error: signOutError } = await supabase.auth.signOut();
-    if (signOutError) setError(signOutError.message);
-  }
-  return <div className="page-container admin-page"><div className="admin-heading"><div><p className="eyebrow">ICARUS SUPPLY / ADMIN</p><h1>Seller dashboard</h1><p className="muted">{user.email}</p></div><button className="button button-outline" onClick={() => void signOut()}>Sign out</button></div>
+  return <div className="page-container admin-page"><div className="admin-heading"><div><p className="eyebrow">ICARUS SUPPLY / ADMIN</p><h1>Store management</h1><p className="muted">{user.email}</p></div></div>
     <div className="admin-tabs"><button className={tab === "products" ? "admin-tab selected" : "admin-tab"} onClick={() => setTab("products")}>Products <span>{products.length}</span></button><button className={tab === "orders" ? "admin-tab selected" : "admin-tab"} onClick={() => setTab("orders")}>Orders <span>{orders.length}</span></button></div>
     {error && <p className="notice error-notice">{error}</p>}
     {tab === "products" ? <><div className="admin-action-row"><h2>Products</h2><button className="button button-dark" onClick={() => setEditing("new")}><Plus size={16} /> Add product</button></div>{loading ? <p>Loading dashboard…</p> : products.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Availability</th><th>Actions</th></tr></thead><tbody>{products.map((product) => <tr key={product.id}><td><div className="table-product">{product.image_urls[0] ? <img src={product.image_urls[0]} alt="" /> : <span className="table-placeholder">IS</span>}<strong>{product.name}</strong></div></td><td>{product.category}</td><td>{formatZmw(product.price_zmw)}</td><td><button className={product.in_stock ? "stock-pill in-stock" : "stock-pill sold-stock"} onClick={() => void toggleStock(product)}>{product.in_stock ? "In stock" : "Sold out"}</button></td><td><button className="table-action" onClick={() => setEditing(product)}>Edit</button><button className="table-action delete-action" onClick={() => void deleteProduct(product)}>Delete</button></td></tr>)}</tbody></table></div> : <div className="empty-state"><h3>No products yet</h3><p>Add your first product to start your storefront.</p></div>}</> :
