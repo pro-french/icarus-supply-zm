@@ -26,12 +26,33 @@ const cartStorageKey = "icarus-supply-cart";
 const themeStorageKey = "icarus-supply-theme";
 const listingMediaBucket = "listing-media";
 
+const namedColorHex: Record<string, string> = {
+  black: "#111111", white: "#ffffff", navy: "#1e3a5f", burgundy: "#6d1d2c",
+  cream: "#f3ece0", taupe: "#a8998a", espresso: "#4b3126", grey: "#808080",
+  gray: "#808080", charcoal: "#374151", beige: "#d8c3a5", brown: "#6f4e37",
+  blue: "#2563eb", red: "#dc2626", green: "#16a34a", olive: "#556b2f",
+  pink: "#ec4899", purple: "#7c3aed", orange: "#ea580c", yellow: "#eab308",
+  khaki: "#b5a67a", maroon: "#800000", tan: "#c29b61",
+};
+
+function guessColorHex(name: string): string {
+  const key = name.trim().toLowerCase();
+  if (namedColorHex[key]) return namedColorHex[key];
+  const hit = Object.keys(namedColorHex).find((k) => key.includes(k));
+  return hit ? namedColorHex[hit] : "#666666";
+}
+
 function getProductColors(product: Product): ProductColor[] {
   if (Array.isArray(product.colors) && product.colors.length > 0) {
     return product.colors.filter((c): c is ProductColor =>
       typeof c === "object" && c !== null && typeof c.name === "string" && c.name.trim().length > 0);
   }
-  return product.color ? [{ name: product.color, hex: "#111111", in_stock: product.in_stock }] : [];
+  if (!product.color) return [];
+  return product.color
+    .split(/,|\/|;/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((name) => ({ name, hex: guessColorHex(name), in_stock: product.in_stock }));
 }
 
 function useTheme() {
@@ -994,9 +1015,7 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
   const [sizes, setSizes] = useState(product?.sizes.join(", ") ?? "");
   const [color, setColor] = useState(product?.color ?? "");
   const [colorList, setColorList] = useState<ProductColor[]>(() =>
-    product && Array.isArray(product.colors) && product.colors.length
-      ? product.colors
-      : product?.color ? [{ name: product.color, hex: "#111111", in_stock: product.in_stock }] : [],
+    product ? getProductColors(product) : [],
   );
   const [isNew, setIsNew] = useState(product?.is_new ?? false);
   const [inStock, setInStock] = useState(product?.in_stock ?? true);
