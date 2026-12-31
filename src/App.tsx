@@ -50,7 +50,12 @@ function useStoredCart() {
   const [lines, setLines] = useState<CartLine[]>(() => {
     try {
       const saved = localStorage.getItem(cartStorageKey);
-      return saved ? JSON.parse(saved) as CartLine[] : [];
+      if (!saved) return [];
+      const parsed: unknown = JSON.parse(saved);
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is CartLine =>
+            typeof item === "object" && item !== null && "product" in item && "size" in item && "quantity" in item)
+        : [];
     } catch (error) {
       console.error("Could not restore saved cart:", error);
       return [];
@@ -204,7 +209,7 @@ function SellerListingSection() {
           <div className="product-image-wrap">{listing.image_url ? <img src={listing.image_url} alt={listing.title} loading="lazy" /> : <div className="image-placeholder"><span>SELLER LISTING</span></div>}</div>
           <div className="product-meta"><div><h3>{listing.title}</h3><p>{seller?.business_name ?? "Seller profile unavailable"}</p></div><div className="price">{formatZmw(listing.price)}</div></div>
           {listing.description && <p className="seller-listing-description">{listing.description}</p>}
-          {listing.video_url && <a className="seller-video-link" href={listing.video_url} target="_blank" rel="noreferrer">Watch product video</a>}
+          {listing.video_url && isSecureMediaUrl(listing.video_url) && <a className="seller-video-link" href={listing.video_url} target="_blank" rel="noopener noreferrer">Watch product video</a>}
           {orderUrl
             ? <a className="button button-dark seller-order-button" href={orderUrl} target="_blank" rel="noreferrer">Order via {seller?.contact_platform === "whatsapp" ? "WhatsApp" : "Instagram"} <ArrowRight size={15} /></a>
             : <p className="seller-contact-error">Seller contact link is invalid or unavailable.</p>}
@@ -945,7 +950,15 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
       <div className="form-two-col"><label>Category<select value={category} onChange={(event) => setCategory(event.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label><label>Color<input required value={color} onChange={(event) => setColor(event.target.value)} /></label></div>
       <div className="form-two-col"><label>Price (ZMW)<input type="number" min="0" step="0.01" required value={price} onChange={(event) => setPrice(event.target.value)} /></label><label>Original price (optional)<input type="number" min="0" step="0.01" value={originalPrice} onChange={(event) => setOriginalPrice(event.target.value)} /></label></div>
       <label>Sizes <small>Separate sizes with commas. Use “One size” for accessories.</small><input required value={sizes} onChange={(event) => setSizes(event.target.value)} placeholder="S, M, L, XL" /></label>
-      <label>Product photos <small>Choose multiple images. Existing photos remain unless removed below.</small><input type="file" accept="image/*" multiple onChange={(event) => setFiles((current) => [...current, ...Array.from(event.target.files ?? [])])} /></label>
+      <label>Product photos <small>JPEG, PNG, WebP, GIF or AVIF; up to 10 MB each. Existing photos remain unless removed below.</small><input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple onChange={(event) => {
+        const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
+        const chosen = Array.from(event.target.files ?? []);
+        const valid = chosen.filter((file) => allowed.includes(file.type) && file.size <= 10 * 1024 * 1024);
+        if (valid.length !== chosen.length) setError("Some files were skipped (only JPEG, PNG, WebP, GIF or AVIF up to 10 MB allowed).");
+        else setError("");
+        setFiles((current) => [...current, ...valid]);
+        event.target.value = "";
+      }} /></label>
       {(images.length > 0 || files.length > 0) && <div className="image-manage-row">{images.map((url, index) => <div key={url} className="managed-image"><img src={url} alt={`Product ${index + 1}`} /><button type="button" onClick={() => setImages((current) => current.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove image ${index + 1}`}><X size={13} /></button></div>)}{files.map((file, index) => <span className="file-chip" key={`${file.name}-${index}`}>{file.name}</span>)}</div>}
       <label>Product video (MP4/WebM/MOV) <small>Optional. Existing video stays unless you replace or remove it.</small><input type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" onChange={(event) => setVideoFile(event.target.files?.[0] ?? null)} /></label>
       {(videoFile || videoUrl) && <div className="image-manage-row">{videoFile ? <span className="file-chip">{videoFile.name}</span> : <a className="file-chip" href={videoUrl ?? undefined} target="_blank" rel="noreferrer">Current product video</a>}<button type="button" className="table-action delete-action" onClick={() => { setVideoFile(null); setVideoUrl(null); }}>Remove video</button></div>}

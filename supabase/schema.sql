@@ -24,7 +24,7 @@ as $$
 $$;
 
 revoke all on function public.current_user_role() from public;
-grant execute on function public.current_user_role() to anon, authenticated;
+grant execute on function public.current_user_role() to authenticated;
 
 create or replace function public.accept_seller_terms()
 returns timestamptz
@@ -77,8 +77,8 @@ create table if not exists public.listings (
   title text not null,
   price numeric(12, 2) not null check (price >= 0),
   description text not null default '',
-  image_url text,
-  video_url text,
+  image_url text check (image_url is null or image_url ~* '^https://'),
+  video_url text check (video_url is null or video_url ~* '^https://'),
   created_at timestamptz not null default now()
 );
 
@@ -129,7 +129,15 @@ create policy "Authenticated users manage products" on public.products
 
 drop policy if exists "Public can place orders" on public.orders;
 create policy "Public can place orders" on public.orders
-  for insert to anon, authenticated with check (true);
+  for insert to anon, authenticated
+  with check (
+    status = 'pending'
+    and length(trim(customer_name)) between 1 and 120
+    and length(trim(phone)) between 7 and 30
+    and length(trim(delivery_area)) between 1 and 160
+    and jsonb_typeof(items) = 'array'
+    and jsonb_array_length(items) between 1 and 50
+  );
 
 drop policy if exists "Authenticated users can view orders" on public.orders;
 create policy "Authenticated users can view orders" on public.orders
@@ -201,9 +209,18 @@ grant update (business_name, contact_platform, contact_link)
 grant select on public.listings to anon, authenticated;
 grant insert, update, delete on public.listings to authenticated;
 
-insert into storage.buckets (id, name, public)
-values ('product-images', 'product-images', true)
-on conflict (id) do update set public = excluded.public;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'product-images',
+  'product-images',
+  true,
+  10485760,
+  array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']
+)
+on conflict (id) do update
+set public = excluded.public,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
