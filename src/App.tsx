@@ -147,10 +147,36 @@ function useStoredCart() {
   return { lines, add, setQuantity, setSize, remove };
 }
 
+function SplashLoader({ onDone }: { onDone: () => void }) {
+  const [leaving, setLeaving] = useState(false);
+  useEffect(() => {
+    const t1 = window.setTimeout(() => setLeaving(true), 2450);
+    const t2 = window.setTimeout(onDone, 2900);
+    return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
+  }, [onDone]);
+  return (
+    <div className={leaving ? "splash-loader leaving" : "splash-loader"} aria-label="Loading Icarus Supply ZM">
+      <div className="splash-streaks">
+        <div className="splash-streak" /><div className="splash-streak" /><div className="splash-streak" /><div className="splash-streak" /><div className="splash-streak" />
+      </div>
+      <div className="splash-halo" />
+      <div className="splash-logo">
+        <img src="/icarus_supply_zm_logo_4k_transparent.png" onError={(e) => { e.currentTarget.src = "/logo.png"; }} alt="Icarus Supply ZM" />
+      </div>
+      <div className="splash-brand">
+        <p className="splash-brand-name">ICARUS SUPPLY ZM</p>
+        <div className="splash-bar"><div className="splash-bar-fill" /></div>
+        <p className="splash-brand-sub">EVERYDAY, ELEVATED.</p>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const cart = useStoredCart();
   const { theme, toggleTheme } = useTheme();
   const [cartOpen, setCartOpen] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [toastMsg, setToastMsg] = useState("");
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -172,6 +198,7 @@ function App() {
         </Routes></main>
         <Footer />
         <CartDrawer open={cartOpen} onClose={() => setCartOpen(false)} />
+        {showSplash && <SplashLoader onDone={() => setShowSplash(false)} />}
         {toastMsg && <div className="site-toast" role="status" aria-live="polite">{toastMsg}</div>}
       </div>
     </CartContext.Provider>
