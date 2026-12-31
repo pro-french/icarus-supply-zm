@@ -1102,7 +1102,11 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
       <div className="control-label" style={{ marginTop: 12 }}><span>Colour variants &amp; stock</span><button type="button" className="table-action" onClick={() => setColorList((cur) => [...cur, { name: "", hex: "#111111", in_stock: true }])}>+ Add colour</button></div>
       <div className="color-editor-list">{colorList.map((item, idx) => (
         <div key={idx} className="color-editor-row">
-          <input placeholder="e.g. Black" value={item.name} onChange={(e) => setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, name: e.target.value } : c))} />
+          <input placeholder="e.g. Black" value={item.name} onChange={(e) => {
+            const nextName = e.target.value;
+            const autoHex = guessColorHex(nextName);
+            setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, name: nextName, hex: nextName.trim() ? autoHex : c.hex } : c));
+          }} />
           <input type="color" aria-label="Colour swatch" value={item.hex || "#111111"} onChange={(e) => setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, hex: e.target.value } : c))} />
           <label className="checkbox-inline"><input type="checkbox" checked={item.in_stock} onChange={(e) => setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, in_stock: e.target.checked } : c))} /> In stock</label>
           <button type="button" className="table-action delete-action" onClick={() => setColorList((cur) => cur.filter((_, i) => i !== idx))}>Remove</button>
