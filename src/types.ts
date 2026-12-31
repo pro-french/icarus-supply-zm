@@ -31,6 +31,12 @@ export interface PublicListing extends Listing {
     | Pick<SellerAccount, "id" | "business_name" | "contact_platform" | "contact_link">[];
 }
 
+export interface ProductColor {
+  name: string;
+  hex: string;
+  in_stock: boolean;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -40,6 +46,7 @@ export interface Product {
   original_price_zmw: number | null;
   sizes: string[];
   color: string;
+  colors?: ProductColor[];
   image_urls: string[];
   video_url: string | null;
   is_new: boolean;
@@ -50,6 +57,7 @@ export interface Product {
 export interface CartLine {
   product: Product;
   size: string;
+  color: string;
   quantity: number;
 }
 
@@ -59,7 +67,7 @@ export interface Order {
   phone: string;
   delivery_area: string;
   payment_method: PaymentMethod;
-  items: Array<{ product_id: string; name: string; size: string; quantity: number; unit_price_zmw: number }>;
+  items: Array<{ product_id: string; name: string; size: string; color?: string; quantity: number; unit_price_zmw: number }>;
   total_zmw: number;
   status: OrderStatus;
   created_at: string;

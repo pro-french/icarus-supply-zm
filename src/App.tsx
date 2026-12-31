@@ -1,19 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Minus, Plus, Search, ShoppingBag, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Minus, Moon, Plus, Search, ShoppingBag, Sun, X } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
-import { categories, type CartLine, type Category, type Listing, type Order, type OrderStatus, type PaymentMethod, type Product, type PublicListing, type SellerAccount } from "./types";
+import { categories, type CartLine, type Category, type Listing, type Order, type OrderStatus, type PaymentMethod, type Product, type ProductColor, type PublicListing, type SellerAccount } from "./types";
 import { formatZmw, sellerOrderUrl, supabase, whatsappNumber } from "./lib/supabase";
 
 type CartContextValue = {
   lines: CartLine[];
-  add: (product: Product, size: string, quantity: number) => void;
-  setQuantity: (productId: string, size: string, quantity: number) => void;
-  setSize: (productId: string, oldSize: string, newSize: string) => void;
-  remove: (productId: string, size: string) => void;
+  add: (product: Product, size: string, color: string, quantity: number) => void;
+  setQuantity: (productId: string, size: string, color: string, quantity: number) => void;
+  setSize: (productId: string, oldSize: string, color: string, newSize: string) => void;
+  remove: (productId: string, size: string, color: string) => void;
   count: number;
   subtotal: number;
   openCart: () => void;
+  notify: (msg: string) => void;
 };
 const CartContext = createContext<CartContextValue | null>(null);
 const useCart = () => {
@@ -22,7 +23,34 @@ const useCart = () => {
   return value;
 };
 const cartStorageKey = "icarus-supply-cart";
+const themeStorageKey = "icarus-supply-theme";
 const listingMediaBucket = "listing-media";
+
+function getProductColors(product: Product): ProductColor[] {
+  if (Array.isArray(product.colors) && product.colors.length > 0) {
+    return product.colors.filter((c): c is ProductColor =>
+      typeof c === "object" && c !== null && typeof c.name === "string" && c.name.trim().length > 0);
+  }
+  return product.color ? [{ name: product.color, hex: "#111111", in_stock: product.in_stock }] : [];
+}
+
+function useTheme() {
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      const saved = localStorage.getItem(themeStorageKey);
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {}
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(themeStorageKey, theme); } catch {}
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0e0e10" : "#ffffff");
+  }, [theme]);
+  const toggleTheme = useCallback(() => setTheme((t) => (t === "dark" ? "light" : "dark")), []);
+  return { theme, toggleTheme };
+}
 
 function isSecureMediaUrl(value: string): boolean {
   try {
@@ -69,22 +97,22 @@ function useStoredCart() {
     window.addEventListener("icarus-cart-ordered", clearCart);
     return () => window.removeEventListener("icarus-cart-ordered", clearCart);
   }, []);
-  const add = useCallback((product: Product, size: string, quantity: number) => {
+  const add = useCallback((product: Product, size: string, color: string, quantity: number) => {
     setLines((current) => {
-      const match = current.find((line) => line.product.id === product.id && line.size === size);
+      const match = current.find((line) => line.product.id === product.id && line.size === size && (line.color || "") === color);
       return match
         ? current.map((line) => line === match ? { ...line, quantity: line.quantity + quantity } : line)
-        : [...current, { product, size, quantity }];
+        : [...current, { product, size, color, quantity }];
     });
   }, []);
-  const setQuantity = useCallback((productId: string, size: string, quantity: number) => {
-    setLines((current) => current.map((line) => line.product.id === productId && line.size === size ? { ...line, quantity: Math.max(1, quantity) } : line));
+  const setQuantity = useCallback((productId: string, size: string, color: string, quantity: number) => {
+    setLines((current) => current.map((line) => line.product.id === productId && line.size === size && (line.color || "") === color ? { ...line, quantity: Math.max(1, quantity) } : line));
   }, []);
-  const setSize = useCallback((productId: string, oldSize: string, newSize: string) => {
+  const setSize = useCallback((productId: string, oldSize: string, color: string, newSize: string) => {
     setLines((current) => {
-      const source = current.find((line) => line.product.id === productId && line.size === oldSize);
+      const source = current.find((line) => line.product.id === productId && line.size === oldSize && (line.color || "") === color);
       if (!source || oldSize === newSize) return current;
-      const duplicate = current.find((line) => line !== source && line.product.id === productId && line.size === newSize);
+      const duplicate = current.find((line) => line !== source && line.product.id === productId && line.size === newSize && (line.color || "") === color);
       return current.flatMap((line) => {
         if (line === source) return duplicate ? [] : [{ ...line, size: newSize }];
         if (line === duplicate) return [{ ...line, quantity: line.quantity + source.quantity }];
@@ -92,22 +120,28 @@ function useStoredCart() {
       });
     });
   }, []);
-  const remove = useCallback((productId: string, size: string) => {
-    setLines((current) => current.filter((line) => !(line.product.id === productId && line.size === size)));
+  const remove = useCallback((productId: string, size: string, color: string) => {
+    setLines((current) => current.filter((line) => !(line.product.id === productId && line.size === size && (line.color || "") === color)));
   }, []);
   return { lines, add, setQuantity, setSize, remove };
 }
 
 function App() {
   const cart = useStoredCart();
+  const { theme, toggleTheme } = useTheme();
   const [cartOpen, setCartOpen] = useState(false);
+  const [toastMsg, setToastMsg] = useState("");
+  const notify = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg((cur) => (cur === msg ? "" : cur)), 2200);
+  }, []);
   const count = cart.lines.reduce((sum, line) => sum + line.quantity, 0);
   const subtotal = cart.lines.reduce((sum, line) => sum + line.product.price_zmw * line.quantity, 0);
-  const context = useMemo(() => ({ ...cart, count, subtotal, openCart: () => setCartOpen(true) }), [cart, count, subtotal]);
+  const context = useMemo(() => ({ ...cart, count, subtotal, openCart: () => setCartOpen(true), notify }), [cart, count, subtotal, notify]);
   return (
     <CartContext.Provider value={context}>
       <div className="app-shell">
-        <Header />
+        <Header theme={theme} onToggleTheme={toggleTheme} />
         <main><Routes>
           <Route path="/" element={<ShopPage />} />
           <Route path="/product/:id" element={<ProductPage />} />
@@ -117,18 +151,20 @@ function App() {
         </Routes></main>
         <Footer />
         <CartDrawer open={cartOpen} onClose={() => setCartOpen(false)} />
+        {toastMsg && <div className="site-toast" role="status" aria-live="polite">{toastMsg}</div>}
       </div>
     </CartContext.Provider>
   );
 }
 
-function Header() {
+function Header({ theme, onToggleTheme }: { theme: "light" | "dark"; onToggleTheme: () => void }) {
   const { count, openCart } = useCart();
   return <header className="site-header">
     <Link to="/" className="wordmark" aria-label="Icarus Supply home"><img src="/logo.png" alt="Icarus Supply ZM" /><span className="wordmark-label">ICARUS SUPPLY ZM</span></Link>
     <nav className="desktop-nav" aria-label="Main navigation"><NavLink to="/">Shop</NavLink><NavLink to="/contact">Contact</NavLink></nav>
     <div className="header-actions">
       <Link to="/contact" className="header-contact">Need help?</Link>
+      <button className="theme-toggle" onClick={onToggleTheme} aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} title={theme === "dark" ? "Light mode" : "Dark mode"}>{theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}</button>
       <button className="icon-button bag-button" onClick={openCart} aria-label={`Open cart, ${count} items`}><ShoppingBag size={19} /><span>Bag</span>{count > 0 && <b>{count}</b>}</button>
     </div>
   </header>;
@@ -140,6 +176,7 @@ function ShopPage() {
   const [error, setError] = useState("");
   const [category, setCategory] = useState<Category | "All">("All");
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<"newest" | "price-asc" | "price-desc">("newest");
   useEffect(() => {
     let active = true;
     async function load() {
@@ -153,10 +190,12 @@ function ShopPage() {
     void load();
     return () => { active = false; };
   }, []);
-  const visible = products.filter((product) =>
-    (category === "All" || product.category === category) &&
-    `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(search.toLowerCase().trim()),
-  );
+  const visible = products
+    .filter((product) =>
+      (category === "All" || product.category === category) &&
+      `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(search.toLowerCase().trim()),
+    )
+    .sort((a, b) => sort === "price-asc" ? a.price_zmw - b.price_zmw : sort === "price-desc" ? b.price_zmw - a.price_zmw : 0);
   return <div className="page-container">
     <section className="hero">
       <div className="hero-copy"><p className="eyebrow">MADE FOR YOUR EVERYDAY</p><h1>Find your<br />own altitude.</h1><p className="hero-subtitle">A considered collection for wherever life takes you.</p><a className="button button-dark" href="#shop">Explore the collection <ArrowRight size={16} /></a></div>
@@ -165,7 +204,7 @@ function ShopPage() {
     </section>
     <section className="trust-strip" aria-label="Store benefits"><div><span className="trust-icon">01</span><strong>Lusaka Delivery</strong><small>Reliable delivery across Lusaka</small></div><div><span className="trust-icon">02</span><strong>WhatsApp Support</strong><small>Real people, ready to help</small></div><div><span className="trust-icon">03</span><strong>Size Exchange</strong><small>Easy exchanges on unworn items</small></div></section>
     <section className="shop-section" id="shop">
-      <div className="section-heading"><div><p className="eyebrow">THE ICARUS EDIT</p><h2>Shop the collection</h2></div><label className="search-box"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search pieces" aria-label="Search products" /></label></div>
+      <div className="section-heading"><div><p className="eyebrow">THE ICARUS EDIT</p><h2>Shop the collection</h2></div><div className="shop-tools"><label className="search-box"><Search size={17} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search pieces" aria-label="Search products" /></label><select className="sort-select" aria-label="Sort products" value={sort} onChange={(event) => setSort(event.target.value as "newest" | "price-asc" | "price-desc")}><option value="newest">Newest</option><option value="price-asc">Price: Low to High</option><option value="price-desc">Price: High to Low</option></select></div></div>
       <div className="filter-row" role="tablist" aria-label="Product categories">{(["All", ...categories] as const).map((item) => <button key={item} role="tab" aria-selected={category === item} className={category === item ? "filter active" : "filter"} onClick={() => setCategory(item)}>{item}</button>)}</div>
       {!supabase && <SetupNotice />}
       {error && <p className="notice error-notice">Could not load products: {error}</p>}
@@ -231,10 +270,11 @@ function ProductCard({ product }: { product: Product }) {
 
 function ProductPage() {
   const { id } = useParams();
-  const { add, openCart } = useCart();
+  const { add, openCart, notify } = useCart();
   const [product, setProduct] = useState<Product | null>(null);
   const [imageIndex, setImageIndex] = useState(0);
   const [size, setSize] = useState("");
+  const [selectedColor, setSelectedColor] = useState("");
   const [quantity, setQuantity] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -245,7 +285,14 @@ function ProductPage() {
       const { data, error: queryError } = await supabase.from("products").select("*").eq("id", id).maybeSingle();
       if (!active) return;
       if (queryError) setError(queryError.message);
-      else if (data) { const result = data as Product; setProduct(result); setSize(result.sizes[0] ?? "One size"); }
+      else if (data) {
+        const result = data as Product;
+        setProduct(result);
+        setSize(result.sizes[0] ?? "One size");
+        const opts = getProductColors(result);
+        const firstInStock = opts.find((c) => c.in_stock);
+        setSelectedColor(firstInStock?.name ?? "");
+      }
       setLoading(false);
     }
     void load();
@@ -254,6 +301,9 @@ function ProductPage() {
   if (loading) return <div className="page-container inner-page"><p className="empty-state">Loading piece…</p></div>;
   if (!product) return <div className="page-container inner-page"><Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link><div className="empty-state"><h2>Piece not found</h2><p>{error || "This product may have moved."}</p></div></div>;
   const sale = product.original_price_zmw !== null && product.original_price_zmw > product.price_zmw;
+  const colorOptions = getProductColors(product);
+  const hasInStockColor = colorOptions.length === 0 || colorOptions.some((c) => c.in_stock);
+  const canAdd = product.in_stock && hasInStockColor && (colorOptions.length === 0 || Boolean(selectedColor));
   return <div className="page-container inner-page">
     <Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link>
     <div className="product-detail">
@@ -262,11 +312,18 @@ function ProductPage() {
         {product.image_urls.length > 1 && <div className="thumb-row">{product.image_urls.map((url, index) => <button key={url} className={index === imageIndex ? "thumb selected" : "thumb"} onClick={() => setImageIndex(index)} aria-label={`Show product image ${index + 1}`}><img src={url} alt="" /></button>)}</div>}
       </div>
       <div className="detail-copy">{product.is_new && <span className="badge detail-badge">New</span>}<p className="eyebrow">{product.category} / ICARUS SUPPLY</p><h1>{product.name}</h1><div className="detail-price">{formatZmw(product.price_zmw)}{sale && <del>{formatZmw(product.original_price_zmw!)}</del>}</div>
-        <p className="detail-color"><span className="color-dot" />{product.color}</p><p className="detail-description">{product.description || "Designed for everyday wear, made to move with you."}</p>
+        <div className="control-label" style={{ marginTop: 22 }}><span>Choose your colour</span><span className="muted">{selectedColor || (hasInStockColor ? "Select a colour" : "All colours sold out")}</span></div>
+        <div className="color-options" role="radiogroup" aria-label="Choose your colour">{colorOptions.map((opt) => (
+          <button key={opt.name} type="button" disabled={!opt.in_stock} aria-checked={selectedColor === opt.name} role="radio" title={opt.in_stock ? opt.name : `${opt.name} — Out of stock`} className={`color-swatch${selectedColor === opt.name ? " selected" : ""}${!opt.in_stock ? " out-of-stock" : ""}`} onClick={() => { if (opt.in_stock) setSelectedColor(opt.name); }}>
+            <span className="color-swatch-dot" style={{ backgroundColor: opt.hex || "#111" }} />
+            <span>{opt.name}</span>
+          </button>
+        ))}</div>
+        <p className="detail-description">{product.description || "Designed for everyday wear, made to move with you."}</p>
         <div className="control-label"><span>Choose your size</span><span className="muted">Size exchange available</span></div>
         <div className="size-options">{product.sizes.map((option) => <button key={option} className={size === option ? "size-option selected" : "size-option"} onClick={() => setSize(option)}>{option}</button>)}</div>
         <div className="control-label quantity-label">Quantity</div><div className="quantity-control"><button aria-label="Decrease quantity" onClick={() => setQuantity(Math.max(1, quantity - 1))}><Minus size={14} /></button><span>{quantity}</span><button aria-label="Increase quantity" onClick={() => setQuantity(quantity + 1)}><Plus size={14} /></button></div>
-        <button className="button button-dark add-button" disabled={!product.in_stock} onClick={() => { add(product, size, quantity); openCart(); }}>{product.in_stock ? "Add to bag" : "Sold out"} <ShoppingBag size={16} /></button>
+        <button className="button button-dark add-button" disabled={!canAdd} onClick={() => { add(product, size, selectedColor || product.color, quantity); notify(`Added ${product.name} to bag`); openCart(); }}>{!product.in_stock || !hasInStockColor ? "Sold out" : "Add to bag"} <ShoppingBag size={16} /></button>
         <p className="detail-note">Need a hand? <Link to="/contact">Message us on WhatsApp</Link></p>
       </div>
     </div>
@@ -293,7 +350,7 @@ function CartDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
     if (!whatsappNumber) { setError("Add VITE_WHATSAPP_NUMBER to your environment settings."); return; }
     setError(""); setSuccess(""); setSending(true);
     const whatsappWindow = window.open("about:blank", "_blank");
-    const items = lines.map((line) => ({ product_id: line.product.id, name: line.product.name, size: line.size, quantity: line.quantity, unit_price_zmw: line.product.price_zmw }));
+    const items = lines.map((line) => ({ product_id: line.product.id, name: line.product.name, size: line.size, color: line.color || line.product.color, quantity: line.quantity, unit_price_zmw: line.product.price_zmw }));
     const { error: saveError } = await supabase.from("orders").insert({
       customer_name: customerName.trim(), phone: phone.trim(), delivery_area: area.trim(), payment_method: payment, items, total_zmw: subtotal,
     });
@@ -301,7 +358,7 @@ function CartDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
       whatsappWindow?.close();
       setError(`Could not save your order: ${saveError.message}`); setSending(false); return;
     }
-    const itemText = lines.map((line) => `• ${line.product.name} — ${line.size} × ${line.quantity}: ${formatZmw(line.product.price_zmw * line.quantity)}`).join("\n");
+    const itemText = lines.map((line) => `• ${line.product.name} — ${line.color || line.product.color} · ${line.size} × ${line.quantity}: ${formatZmw(line.product.price_zmw * line.quantity)}`).join("\n");
     const message = `Hello Icarus Supply ZM! I'd like to place an order:\n\n${itemText}\n\nSubtotal: ${formatZmw(subtotal)}\nName: ${customerName.trim()}\nPhone: ${phone.trim()}\nDelivery area: ${area.trim()}\nPayment: ${payment}`;
     if (whatsappWindow) whatsappWindow.location.href = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`;
     else window.location.href = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(message)}`;
@@ -311,9 +368,9 @@ function CartDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   }
   return <><button className={open ? "drawer-backdrop visible" : "drawer-backdrop"} onClick={onClose} aria-label="Close cart" tabIndex={open ? 0 : -1} /><aside className={open ? "cart-drawer open" : "cart-drawer"} aria-hidden={!open} aria-label="Shopping bag">
     <div className="drawer-heading"><div><p className="eyebrow">YOUR SELECTION</p><h2>Your bag <span>({lines.reduce((sum, line) => sum + line.quantity, 0)})</span></h2></div><button className="icon-button" onClick={onClose} aria-label="Close cart"><X size={20} /></button></div>
-    {lines.length ? <><div className="cart-lines">{lines.map((line) => <div key={`${line.product.id}-${line.size}`} className="cart-line">
+    {lines.length ? <><div className="cart-lines">{lines.map((line) => <div key={`${line.product.id}-${line.size}-${line.color || ""}`} className="cart-line">
       <Link to={`/product/${line.product.id}`} onClick={onClose} className="cart-image">{line.product.image_urls[0] ? <img src={line.product.image_urls[0]} alt="" /> : <span>IS</span>}</Link>
-      <div className="cart-line-info"><Link to={`/product/${line.product.id}`} onClick={onClose}>{line.product.name}</Link><small>{formatZmw(line.product.price_zmw)}</small><select className="cart-size-select" aria-label={`Size for ${line.product.name}`} value={line.size} onChange={(event) => setSize(line.product.id, line.size, event.target.value)}>{line.product.sizes.map((option) => <option key={option}>{option}</option>)}</select><div className="cart-quantity"><button aria-label="Decrease item quantity" onClick={() => line.quantity === 1 ? remove(line.product.id, line.size) : setQuantity(line.product.id, line.size, line.quantity - 1)}><Minus size={12} /></button><span>{line.quantity}</span><button aria-label="Increase item quantity" onClick={() => setQuantity(line.product.id, line.size, line.quantity + 1)}><Plus size={12} /></button><button className="remove-link" onClick={() => remove(line.product.id, line.size)}>Remove</button></div></div>
+      <div className="cart-line-info"><Link to={`/product/${line.product.id}`} onClick={onClose}>{line.product.name}</Link><small>{formatZmw(line.product.price_zmw)}{line.color ? ` · ${line.color}` : ""}</small><select className="cart-size-select" aria-label={`Size for ${line.product.name}`} value={line.size} onChange={(event) => setSize(line.product.id, line.size, line.color || "", event.target.value)}>{line.product.sizes.map((option) => <option key={option}>{option}</option>)}</select><div className="cart-quantity"><button aria-label="Decrease item quantity" onClick={() => line.quantity === 1 ? remove(line.product.id, line.size, line.color || "") : setQuantity(line.product.id, line.size, line.color || "", line.quantity - 1)}><Minus size={12} /></button><span>{line.quantity}</span><button aria-label="Increase item quantity" onClick={() => setQuantity(line.product.id, line.size, line.color || "", line.quantity + 1)}><Plus size={12} /></button><button className="remove-link" onClick={() => remove(line.product.id, line.size, line.color || "")}>Remove</button></div></div>
       <strong className="cart-line-total">{formatZmw(line.product.price_zmw * line.quantity)}</strong>
     </div>)}</div>
     <form className="checkout-form" onSubmit={(event) => void submitOrder(event)}>
@@ -899,6 +956,11 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
   const [originalPrice, setOriginalPrice] = useState(product?.original_price_zmw?.toString() ?? "");
   const [sizes, setSizes] = useState(product?.sizes.join(", ") ?? "");
   const [color, setColor] = useState(product?.color ?? "");
+  const [colorList, setColorList] = useState<ProductColor[]>(() =>
+    product && Array.isArray(product.colors) && product.colors.length
+      ? product.colors
+      : product?.color ? [{ name: product.color, hex: "#111111", in_stock: product.in_stock }] : [],
+  );
   const [isNew, setIsNew] = useState(product?.is_new ?? false);
   const [inStock, setInStock] = useState(product?.in_stock ?? true);
   const [images, setImages] = useState<string[]>(product?.image_urls ?? []);
@@ -931,10 +993,14 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
       const { data } = supabase.storage.from(listingMediaBucket).getPublicUrl(path);
       finalVideoUrl = data.publicUrl;
     }
+    const cleanColors = colorList.map((c) => ({ ...c, name: c.name.trim() })).filter((c) => c.name);
     const payload = {
       name: name.trim(), description: description.trim(), category, price_zmw: Number(price),
       original_price_zmw: originalPrice ? Number(originalPrice) : null,
-      sizes: sizes.split(",").map((part) => part.trim()).filter(Boolean), color: color.trim(), image_urls: urls, video_url: finalVideoUrl, is_new: isNew, in_stock: inStock,
+      sizes: sizes.split(",").map((part) => part.trim()).filter(Boolean),
+      color: color.trim() || cleanColors[0]?.name || "Default",
+      colors: cleanColors,
+      image_urls: urls, video_url: finalVideoUrl, is_new: isNew, in_stock: inStock,
     };
     const result = product
       ? await supabase.from("products").update(payload).eq("id", product.id)
@@ -950,6 +1016,15 @@ function ProductEditor({ product, onClose, onSaved }: { product: Product | null;
       <div className="form-two-col"><label>Category<select value={category} onChange={(event) => setCategory(event.target.value as Category)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label><label>Color<input required value={color} onChange={(event) => setColor(event.target.value)} /></label></div>
       <div className="form-two-col"><label>Price (ZMW)<input type="number" min="0" step="0.01" required value={price} onChange={(event) => setPrice(event.target.value)} /></label><label>Original price (optional)<input type="number" min="0" step="0.01" value={originalPrice} onChange={(event) => setOriginalPrice(event.target.value)} /></label></div>
       <label>Sizes <small>Separate sizes with commas. Use “One size” for accessories.</small><input required value={sizes} onChange={(event) => setSizes(event.target.value)} placeholder="S, M, L, XL" /></label>
+      <div className="control-label" style={{ marginTop: 12 }}><span>Colour variants &amp; stock</span><button type="button" className="table-action" onClick={() => setColorList((cur) => [...cur, { name: "", hex: "#111111", in_stock: true }])}>+ Add colour</button></div>
+      <div className="color-editor-list">{colorList.map((item, idx) => (
+        <div key={idx} className="color-editor-row">
+          <input placeholder="e.g. Black" value={item.name} onChange={(e) => setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, name: e.target.value } : c))} />
+          <input type="color" aria-label="Colour swatch" value={item.hex || "#111111"} onChange={(e) => setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, hex: e.target.value } : c))} />
+          <label className="checkbox-inline"><input type="checkbox" checked={item.in_stock} onChange={(e) => setColorList((cur) => cur.map((c, i) => i === idx ? { ...c, in_stock: e.target.checked } : c))} /> In stock</label>
+          <button type="button" className="table-action delete-action" onClick={() => setColorList((cur) => cur.filter((_, i) => i !== idx))}>Remove</button>
+        </div>
+      ))}</div>
       <label>Product photos <small>JPEG, PNG, WebP, GIF or AVIF; up to 10 MB each. Existing photos remain unless removed below.</small><input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple onChange={(event) => {
         const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"];
         const chosen = Array.from(event.target.files ?? []);

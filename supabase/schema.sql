@@ -94,6 +94,7 @@ create table if not exists public.products (
   original_price_zmw numeric(12, 2) null check (original_price_zmw is null or original_price_zmw >= 0),
   sizes text[] not null default '{}',
   color text not null,
+  colors jsonb not null default '[]'::jsonb,
   image_urls text[] not null default '{}',
   video_url text,
   is_new boolean not null default false,
