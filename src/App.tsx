@@ -275,6 +275,7 @@ function ProductPage() {
   const [imageIndex, setImageIndex] = useState(0);
   const [size, setSize] = useState("");
   const [selectedColor, setSelectedColor] = useState("");
+  const [unitColors, setUnitColors] = useState<string[]>([]);
   const [quantity, setQuantity] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -292,6 +293,7 @@ function ProductPage() {
         const opts = getProductColors(result);
         const firstInStock = opts.find((c) => c.in_stock);
         setSelectedColor(firstInStock?.name ?? "");
+        setUnitColors(firstInStock ? [firstInStock.name] : []);
       }
       setLoading(false);
     }
@@ -302,8 +304,20 @@ function ProductPage() {
   if (!product) return <div className="page-container inner-page"><Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link><div className="empty-state"><h2>Piece not found</h2><p>{error || "This product may have moved."}</p></div></div>;
   const sale = product.original_price_zmw !== null && product.original_price_zmw > product.price_zmw;
   const colorOptions = getProductColors(product);
-  const hasInStockColor = colorOptions.length === 0 || colorOptions.some((c) => c.in_stock);
+  const inStockColors = colorOptions.filter((c) => c.in_stock);
+  const hasInStockColor = colorOptions.length === 0 || inStockColors.length > 0;
   const canAdd = product.in_stock && hasInStockColor && (colorOptions.length === 0 || Boolean(selectedColor));
+  const changeQuantity = (next: number) => {
+    const q = Math.max(1, next);
+    setQuantity(q);
+    if (inStockColors.length > 0) {
+      setUnitColors((cur) => {
+        const fallback = selectedColor || inStockColors[0].name;
+        if (q <= cur.length) return cur.slice(0, q);
+        return [...cur, ...Array.from({ length: q - cur.length }, () => fallback)];
+      });
+    }
+  };
   return <div className="page-container inner-page">
     <Link to="/" className="back-link"><ArrowLeft size={16} /> Back to shop</Link>
     <div className="product-detail">
@@ -314,7 +328,7 @@ function ProductPage() {
       <div className="detail-copy">{product.is_new && <span className="badge detail-badge">New</span>}<p className="eyebrow">{product.category} / ICARUS SUPPLY</p><h1>{product.name}</h1><div className="detail-price">{formatZmw(product.price_zmw)}{sale && <del>{formatZmw(product.original_price_zmw!)}</del>}</div>
         <div className="control-label" style={{ marginTop: 22 }}><span>Choose your colour</span><span className="muted">{selectedColor || (hasInStockColor ? "Select a colour" : "All colours sold out")}</span></div>
         <div className="color-options" role="radiogroup" aria-label="Choose your colour">{colorOptions.map((opt) => (
-          <button key={opt.name} type="button" disabled={!opt.in_stock} aria-checked={selectedColor === opt.name} role="radio" title={opt.in_stock ? opt.name : `${opt.name} — Out of stock`} className={`color-swatch${selectedColor === opt.name ? " selected" : ""}${!opt.in_stock ? " out-of-stock" : ""}`} onClick={() => { if (opt.in_stock) setSelectedColor(opt.name); }}>
+          <button key={opt.name} type="button" disabled={!opt.in_stock} aria-checked={selectedColor === opt.name} role="radio" title={opt.in_stock ? opt.name : `${opt.name} — Out of stock`} className={`color-swatch${selectedColor === opt.name ? " selected" : ""}${!opt.in_stock ? " out-of-stock" : ""}`} onClick={() => { if (opt.in_stock) { setSelectedColor(opt.name); setUnitColors((cur) => cur.length === 1 ? [opt.name] : cur); } }}>
             <span className="color-swatch-dot" style={{ backgroundColor: opt.hex || "#111" }} />
             <span>{opt.name}</span>
           </button>
@@ -322,8 +336,31 @@ function ProductPage() {
         <p className="detail-description">{product.description || "Designed for everyday wear, made to move with you."}</p>
         <div className="control-label"><span>Choose your size</span><span className="muted">Size exchange available</span></div>
         <div className="size-options">{product.sizes.map((option) => <button key={option} className={size === option ? "size-option selected" : "size-option"} onClick={() => setSize(option)}>{option}</button>)}</div>
-        <div className="control-label quantity-label">Quantity</div><div className="quantity-control"><button aria-label="Decrease quantity" onClick={() => setQuantity(Math.max(1, quantity - 1))}><Minus size={14} /></button><span>{quantity}</span><button aria-label="Increase quantity" onClick={() => setQuantity(quantity + 1)}><Plus size={14} /></button></div>
-        <button className="button button-dark add-button" disabled={!canAdd} onClick={() => { add(product, size, selectedColor || product.color, quantity); notify(`Added ${product.name} to bag`); openCart(); }}>{!product.in_stock || !hasInStockColor ? "Sold out" : "Add to bag"} <ShoppingBag size={16} /></button>
+        <div className="control-label quantity-label">Quantity</div><div className="quantity-control"><button aria-label="Decrease quantity" onClick={() => changeQuantity(quantity - 1)}><Minus size={14} /></button><span>{quantity}</span><button aria-label="Increase quantity" onClick={() => changeQuantity(quantity + 1)}><Plus size={14} /></button></div>
+        {quantity > 1 && inStockColors.length > 0 && <div style={{ marginTop: 14 }}>
+          <div className="control-label"><span>Pick a colour for each item</span><span className="muted">{quantity} items</span></div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {Array.from({ length: quantity }, (_, idx) => (
+              <label key={idx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 11 }}>
+                <span>Item {idx + 1}</span>
+                <select className="sort-select" style={{ flex: 1, maxWidth: 200 }} value={unitColors[idx] || selectedColor || inStockColors[0].name} onChange={(e) => setUnitColors((cur) => { const next = [...cur]; while (next.length < quantity) next.push(selectedColor || inStockColors[0].name); next[idx] = e.target.value; return next; })}>
+                  {inStockColors.map((opt) => <option key={opt.name} value={opt.name}>{opt.name}</option>)}
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>}
+        <button className="button button-dark add-button" disabled={!canAdd} onClick={() => {
+          if (inStockColors.length > 0 && quantity > 1) {
+            for (let idx = 0; idx < quantity; idx++) {
+              add(product, size, unitColors[idx] || selectedColor || inStockColors[0].name, 1);
+            }
+          } else {
+            add(product, size, selectedColor || product.color, quantity);
+          }
+          notify(`Added ${quantity} × ${product.name} to bag`);
+          openCart();
+        }}>{!product.in_stock || !hasInStockColor ? "Sold out" : "Add to bag"} <ShoppingBag size={16} /></button>
         <p className="detail-note">Need a hand? <Link to="/contact">Message us on WhatsApp</Link></p>
       </div>
     </div>
